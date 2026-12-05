@@ -54,8 +54,13 @@ public class AdBlockVpnService extends VpnService {
     private static void note(String s) {
         synchronized (recent) {
             recent.addLast(s);
-            while (recent.size() > 25) recent.removeFirst();
+            while (recent.size() > 60) recent.removeFirst();
         }
+    }
+
+    private static String nowTime() {
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US);
+        return sdf.format(new java.util.Date());
     }
 
     public static void clearRecent() {
@@ -231,12 +236,30 @@ public class AdBlockVpnService extends VpnService {
             Intent open = new Intent(this, MainActivity.class);
             PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            Intent stopIntent = new Intent(this, AdBlockVpnService.class);
+            stopIntent.setAction(ACTION_STOP);
+            PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
             Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_shield_notif)
                     .setContentTitle("TOE3K ກຳລັງບລັອກໂຄສະນາ")
-                    .setContentText("Truckers of Europe 3 Kang")
+                    .setContentText("Truckers of Europe 3 Kang • Split-DNS VPN")
                     .setOngoing(true)
                     .setContentIntent(pi);
+
+            try {
+                Intent gameIntent = getPackageManager().getLaunchIntentForPackage(GAME);
+                if (gameIntent != null) {
+                    gameIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    PendingIntent gamePi = PendingIntent.getActivity(this, 2, gameIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    b.addAction(new Notification.Action.Builder(null, "▶ ເປີດເກມ", gamePi).build());
+                }
+            } catch (Throwable ignored) {}
+            b.addAction(new Notification.Action.Builder(null, "⏹ ປິດ VPN", stopPi).build());
+
             startForeground(NOTIF_ID, b.build());
         } catch (Throwable ignored) {
         }
@@ -332,7 +355,20 @@ public class AdBlockVpnService extends VpnService {
     private void collectUpstreams() {
         List<InetAddress> found = new ArrayList<InetAddress>();
         String mode = getUpstreamMode(this);
-        if ("cloudflare".equals(mode)) {
+        if ("best".equals(mode)) {
+            final String[] candidates = {"1.1.1.1", "8.8.8.8", "94.140.14.14"};
+            String bestIp = "1.1.1.1";
+            long bestMs = Long.MAX_VALUE;
+            for (String ip : candidates) {
+                long ms = measureDnsPingMs(ip);
+                if (ms > 0 && ms < bestMs) {
+                    bestMs = ms;
+                    bestIp = ip;
+                }
+            }
+            if (bestMs < Long.MAX_VALUE) lastPingMs = bestMs;
+            addFallbackDns(found, bestIp);
+        } else if ("cloudflare".equals(mode)) {
             addFallbackDns(found, "1.1.1.1");
             addFallbackDns(found, "1.0.0.1");
         } else if ("google".equals(mode)) {
@@ -442,14 +478,14 @@ public class AdBlockVpnService extends VpnService {
         }
         Blocklist.recordQuery(this, name, block);
         String prefix = block ? "✓ " : (whitelisted ? "☆ " : "· ");
-        note(prefix + (name == null ? "?" : name));
+        note(prefix + nowTime() + "|" + (name == null ? "?" : name));
 
         byte[] answer;
         if (block) {
             answer = nxdomain(query);
         } else {
             answer = forward(query);
-            if (answer == null) note("! ບໍ່ມີຄຳຕອບ: " + (name == null ? "?" : name));
+            if (answer == null) note("! " + nowTime() + "|ບໍ່ມີຄຳຕອບ: " + (name == null ? "?" : name));
         }
         if (answer != null) sendAnswer(p, ihl, answer);
     }

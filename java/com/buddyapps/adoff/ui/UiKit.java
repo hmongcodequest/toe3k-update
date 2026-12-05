@@ -161,7 +161,14 @@ public final class UiKit {
         boolean isBlocked = entry.startsWith("✓ ");
         boolean isWhitelist = entry.startsWith("☆ ");
         boolean isWarn = entry.startsWith("! ");
-        String domain = entry.length() > 2 ? entry.substring(2) : entry;
+        String rest = entry.length() > 2 ? entry.substring(2) : entry;
+        String timeStr = "";
+        String domain = rest;
+        int sep = rest.indexOf('|');
+        if (sep > 0 && sep + 1 < rest.length()) {
+            timeStr = rest.substring(0, sep);
+            domain = rest.substring(sep + 1);
+        }
 
         String tagText = isBlocked ? "ບລັອກ" : (isWhitelist ? "ຍົກເວັ້ນ" : (isWarn ? "ຜິດພາດ" : "ຜ່ານ"));
         int tagBg = isBlocked ? UiTheme.EMERALD_DIM
@@ -179,8 +186,17 @@ public final class UiKit {
         host.setSingleLine(true);
         host.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        hlp.leftMargin = UiTheme.dp(c, 10);
+        hlp.leftMargin = UiTheme.dp(c, 8);
         row.addView(host, hlp);
+
+        if (!timeStr.isEmpty()) {
+            TextView tvTime = text(c, timeStr, 10.5f, UiTheme.TEXT_MUTED, false);
+            tvTime.setFontFeatureSettings("tnum");
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.leftMargin = UiTheme.dp(c, 6);
+            row.addView(tvTime, tlp);
+        }
 
         return row;
     }
