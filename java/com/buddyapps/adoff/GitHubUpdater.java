@@ -38,7 +38,7 @@ public final class GitHubUpdater {
 
     // Default GitHub Releases repo for TOE3K real-time updates
     public static final String DEFAULT_REPO = "hmongcodequest/toe3k-update";
-    private static final long AUTO_CHECK_INTERVAL_MS = 60_000L; // 1 minute cooldown
+    private static final long AUTO_CHECK_INTERVAL_MS = 15_000L; // 15s cooldown for real-time checks
 
     public static final class ReleaseInfo {
         public final String tagName;
@@ -86,10 +86,7 @@ public final class GitHubUpdater {
     private GitHubUpdater() {}
 
     public static String getRepo(Context c) {
-        if (c == null) return DEFAULT_REPO;
-        SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String val = sp.getString(KEY_REPO, "");
-        return val.isEmpty() ? DEFAULT_REPO : val;
+        return DEFAULT_REPO;
     }
 
     public static String normalizeRepo(String raw) {
