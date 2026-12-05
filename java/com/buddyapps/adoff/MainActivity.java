@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
     private LinearLayout updateBannerCard;
     private TextView updateBannerTitle;
     private TextView updateBannerSub;
+    private TextView updateBannerPill;
     private LinearLayout proTeaserCard;
     private TextView pingPill;
     private TextView lastBlockedBanner;
@@ -130,6 +131,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        GitHubUpdater.cleanupStaleApk(this);
         Blocklist.load(this);
 
         LinearLayout shell = new LinearLayout(this);
@@ -488,14 +490,10 @@ public class MainActivity extends Activity {
         textCol.addView(updateBannerTitle);
         textCol.addView(updateBannerSub);
 
-        TextView pill = UiKit.pill(this, "ອັບເດດ", UiTheme.EMERALD, UiTheme.BG_BASE);
+        updateBannerPill = UiKit.pill(this, "ອັບເດດ", UiTheme.EMERALD, UiTheme.BG_BASE);
         updateBannerCard.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        updateBannerCard.addView(pill);
-        updateBannerCard.setOnClickListener(v -> {
-            if (GitHubUpdater.latestCached != null) {
-                showUpdateDialog(GitHubUpdater.latestCached);
-            }
-        });
+        updateBannerCard.addView(updateBannerPill);
+        updateBannerCard.setOnClickListener(v -> onUpdateActionClicked());
         return updateBannerCard;
     }
 
@@ -1168,15 +1166,25 @@ public class MainActivity extends Activity {
 
         refreshUpdateVersionCard();
 
-        checkUpdateBtn.setOnClickListener(v -> {
-            GitHubUpdater.ReleaseInfo cached = GitHubUpdater.latestCached;
-            if (cached != null && cached.updateAvailable) {
-                showUpdateDialog(cached);
-            } else {
-                triggerManualUpdateCheck();
-            }
-        });
+        checkUpdateBtn.setOnClickListener(v -> onUpdateActionClicked());
         return card;
+    }
+
+    private void onUpdateActionClicked() {
+        if (GitHubUpdater.downloadInFlight) return;
+        GitHubUpdater.ReleaseInfo rel = GitHubUpdater.latestCached;
+        if (rel != null && rel.updateAvailable) {
+            if (GitHubUpdater.isApkDownloadedFor(this, rel)) {
+                if (!GitHubUpdater.installDownloadedApk(this)) {
+                    Toast.makeText(this, "ກະລຸນາອະນຸຍາດ 'Install unknown apps' ໃຫ້ TOE3K ແລ້ວກົດຕິດຕັ້ງອີກເທື່ອ",
+                            Toast.LENGTH_LONG).show();
+                }
+            } else {
+                GitHubUpdater.startInAppDownload(this, rel, this::updateUi);
+            }
+            return;
+        }
+        triggerManualUpdateCheck();
     }
 
     private void refreshUpdateVersionCard() {
@@ -1184,21 +1192,48 @@ public class MainActivity extends Activity {
         String curVer = "v" + GitHubUpdater.getCurrentVersionName(this);
         long curBuild = GitHubUpdater.getCurrentVersionCode(this);
         GitHubUpdater.ReleaseInfo rel = GitHubUpdater.latestCached;
+
         if (rel != null && rel.updateAvailable) {
             updateVersionMain.setText("⬆️ ເວີຊັນໃໝ່: " + rel.tagName);
             updateVersionMain.setTextColor(UiTheme.EMERALD_LIGHT);
             updateVersionOld.setText("(ເວີຊັນເກົ່າ: " + curVer + ")");
             updateVersionOld.setVisibility(View.VISIBLE);
-            if (checkUpdateBtn != null && checkUpdateBtn.isEnabled()) {
-                checkUpdateBtn.setText("⬇️ ອັບເດດເປັນ " + rel.tagName + " (" + curVer + ")");
+
+            if (checkUpdateBtn != null) {
+                if (GitHubUpdater.downloadInFlight) {
+                    checkUpdateBtn.setEnabled(false);
+                    String pctTxt = GitHubUpdater.downloadPercent >= 0
+                            ? GitHubUpdater.downloadPercent + "%"
+                            : String.format(java.util.Locale.US, "%.1f MB", GitHubUpdater.downloadedBytes / 1048576f);
+                    checkUpdateBtn.setText("⬇ ກຳລັງດາວໂຫຼດ " + rel.tagName + " (" + pctTxt + ")");
+                } else if (GitHubUpdater.isApkDownloadedFor(this, rel)) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("📲  ຕິດຕັ້ງ " + rel.tagName + " ດຽວນີ້");
+                    checkUpdateBtn.setBackground(UiKit.rippleSurface(this, UiTheme.GOLD,
+                            UiTheme.adjustAlpha(UiTheme.TEXT_PRIMARY, 0.15f), UiTheme.GOLD, 0f, 14));
+                    checkUpdateBtn.setTextColor(UiTheme.BG_BASE);
+                } else if (GitHubUpdater.downloadError != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("🔄  ດາວໂຫຼດ " + rel.tagName + " ໃໝ່");
+                    checkUpdateBtn.setBackground(UiKit.rippleSurface(this, UiTheme.AMBER_DIM,
+                            UiTheme.adjustAlpha(UiTheme.AMBER, 0.2f), UiTheme.AMBER, 1f, 14));
+                    checkUpdateBtn.setTextColor(UiTheme.AMBER);
+                } else {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("⬇  ດາວໂຫຼດ " + rel.tagName);
+                }
             }
         } else {
             updateVersionMain.setText("ເວີຊັນປັດຈຸບັນ: " + curVer);
             updateVersionMain.setTextColor(UiTheme.TEXT_PRIMARY);
-            updateVersionOld.setText("Build " + curBuild + " • ພ້ອມກວດສອບເວີຊັນໃໝ່");
+            updateVersionOld.setText("Build " + curBuild + " • ບໍ່ມີຟາຍ APK ຄ້າງໃນເຄື່ອງ");
             updateVersionOld.setVisibility(View.VISIBLE);
-            if (checkUpdateBtn != null && checkUpdateBtn.isEnabled()) {
-                checkUpdateBtn.setText("🔄 ກວດສອບອັບເດດ");
+            if (checkUpdateBtn != null && !GitHubUpdater.checkInFlight) {
+                checkUpdateBtn.setEnabled(true);
+                checkUpdateBtn.setText("🔄  ກວດສອບອັບເດດ");
+                checkUpdateBtn.setBackground(UiKit.rippleSurface(this, UiTheme.EMERALD_DIM,
+                        UiTheme.adjustAlpha(UiTheme.EMERALD, 0.2f), UiTheme.EMERALD, 1f, 14));
+                checkUpdateBtn.setTextColor(UiTheme.EMERALD_LIGHT);
             }
         }
     }
@@ -1206,9 +1241,7 @@ public class MainActivity extends Activity {
     private void triggerManualUpdateCheck() {
         checkUpdateBtn.setEnabled(false);
         checkUpdateBtn.setText("ກຳລັງກວດສອບ...");
-        GitHubUpdater.checkLatest(this, info -> {
-            checkUpdateBtn.setEnabled(true);
-            refreshUpdateVersionCard();
+        GitHubUpdater.checkLatest(this, true, info -> {
             updateUi();
             if (info.error != null) {
                 stylePill(updateStatusPill, "Error", UiTheme.AMBER_DIM, UiTheme.AMBER);
@@ -1217,13 +1250,13 @@ public class MainActivity extends Activity {
             }
             if (info.updateAvailable) {
                 notifyNewVersion(info);
-                showUpdateDialog(info);
+                Toast.makeText(this, "ພົບເວີຊັນໃໝ່ " + info.tagName + " — ກຳລັງດາວໂຫຼດ...", Toast.LENGTH_SHORT).show();
             } else {
                 stylePill(updateStatusPill, "✓ ລ່າສຸດ", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
                 Toast.makeText(this, "ແອັບເປັນເວີຊັນລ່າສຸດແລ້ວ (v"
                         + GitHubUpdater.getCurrentVersionName(this) + ")", Toast.LENGTH_SHORT).show();
             }
-        });
+        }, this::updateUi);
     }
 
     private void notifyNewVersion(GitHubUpdater.ReleaseInfo rel) {
@@ -1257,91 +1290,6 @@ public class MainActivity extends Activity {
                     .setAutoCancel(true);
             nm.notify(7701, nb.build());
         } catch (Throwable ignored) {}
-    }
-
-    private void showUpdateDialog(final GitHubUpdater.ReleaseInfo rel) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(UiTheme.dp(this, 20), UiTheme.dp(this, 12), UiTheme.dp(this, 20), UiTheme.dp(this, 8));
-
-        String curVer = "v" + GitHubUpdater.getCurrentVersionName(this);
-        String sizeTxt = rel.apkSizeBytes > 0
-                ? String.format(java.util.Locale.US, " • %.1f MB", rel.apkSizeBytes / (1024f * 1024f))
-                : "";
-
-        LinearLayout verHeader = new LinearLayout(this);
-        verHeader.setOrientation(LinearLayout.VERTICAL);
-        verHeader.setBackground(UiKit.roundedRect(this, UiTheme.EMERALD_DIM, UiTheme.EMERALD, 1f, 12));
-        verHeader.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
-        TextView bigNew = UiKit.text(this, "⬆️ " + rel.tagName, 22f, UiTheme.EMERALD_LIGHT, true);
-        TextView subOld = UiKit.text(this, "(ເວີຊັນເກົ່າ: " + curVer + ")" + sizeTxt, 13f, UiTheme.TEXT_PRIMARY, false);
-        subOld.setPadding(0, UiTheme.dp(this, 3), 0, 0);
-        verHeader.addView(bigNew);
-        verHeader.addView(subOld);
-        box.addView(verHeader);
-
-        if (rel.notes != null && !rel.notes.trim().isEmpty()) {
-            TextView msgTv = UiKit.text(this, "ລາຍລະອຽດ:\n" + rel.notes.trim(), 13f, UiTheme.TEXT_PRIMARY, false);
-            msgTv.setLineSpacing(UiTheme.dp(this, 3), 1f);
-            msgTv.setPadding(0, UiTheme.dp(this, 12), 0, 0);
-            box.addView(msgTv);
-        }
-
-        final TextView progTv = UiKit.text(this, "", 13f, UiTheme.EMERALD_LIGHT, true);
-        progTv.setPadding(0, UiTheme.dp(this, 12), 0, 0);
-        progTv.setVisibility(View.GONE);
-        box.addView(progTv);
-
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("⬆️ ພົບອັບເດດໃໝ່ " + rel.tagName)
-                .setView(box)
-                .setPositiveButton("ດາວໂຫຼດ & ຕິດຕັ້ງ", null)
-                .setNegativeButton("ພາຍຫຼັງ", null)
-                .create();
-
-        dlg.setOnShowListener(d -> {
-            final Button okBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
-            okBtn.setOnClickListener(v -> {
-                okBtn.setEnabled(false);
-                okBtn.setText("ກຳລັງດາວໂຫຼດ...");
-                progTv.setVisibility(View.VISIBLE);
-                progTv.setText("⏳ ກຳລັງເຊື່ອມຕໍ່ GitHub...");
-                GitHubUpdater.downloadAndInstall(this, rel, new GitHubUpdater.DownloadCallback() {
-                    @Override
-                    public void onProgress(int percent, long downloadedBytes, long totalBytes) {
-                        if (percent >= 0) {
-                            progTv.setText("⬇ ກຳລັງດາວໂຫຼດ " + percent + "% ("
-                                    + String.format(java.util.Locale.US, "%.1f/%.1f MB",
-                                    downloadedBytes / 1048576f, totalBytes / 1048576f) + ")");
-                        } else {
-                            progTv.setText("⬇ ກຳລັງດາວໂຫຼດ "
-                                    + String.format(java.util.Locale.US, "%.1f MB", downloadedBytes / 1048576f));
-                        }
-                    }
-
-                    @Override
-                    public void onReadyToInstall() {
-                        progTv.setText("✓ ດາວໂຫຼດສຳເລັດ! ກຳລັງເປີດໜ້າຕິດຕັ້ງ...");
-                        dlg.dismiss();
-                    }
-
-                    @Override
-                    public void onPermissionNeeded() {
-                        okBtn.setEnabled(true);
-                        okBtn.setText("ດາວໂຫຼດ & ຕິດຕັ້ງ");
-                        progTv.setText("⚠ ກະລຸນາອະນຸຍາດ 'Install unknown apps' ໃຫ້ TOE3K ແລ້ວກົດອີກເທື່ອ");
-                    }
-
-                    @Override
-                    public void onError(String error) {
-                        okBtn.setEnabled(true);
-                        okBtn.setText("ລອງໃໝ່");
-                        progTv.setText("✗ " + error);
-                    }
-                });
-            });
-        });
-        dlg.show();
     }
 
     private View buildSystemSettingsCard() {
@@ -1934,11 +1882,28 @@ public class MainActivity extends Activity {
         String curVer = "v" + GitHubUpdater.getCurrentVersionName(this);
         if (rel != null && rel.updateAvailable) {
             updateBannerTitle.setText("⬆️ ເວີຊັນໃໝ່ " + rel.tagName);
-            updateBannerSub.setText("(ເວີຊັນເກົ່າ: " + curVer + ") • ແຕະເພື່ອອັບເດດທັນທີ");
-            updateBannerCard.setVisibility(View.VISIBLE);
-            if (updateStatusPill != null) {
-                stylePill(updateStatusPill, "ໃໝ່: " + rel.tagName, UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+            boolean ready = GitHubUpdater.isApkDownloadedFor(this, rel);
+            if (GitHubUpdater.downloadInFlight) {
+                int p = GitHubUpdater.downloadPercent;
+                updateBannerSub.setText("(ເວີຊັນເກົ່າ: " + curVer + ") • ກຳລັງດາວໂຫຼດ " + (p >= 0 ? p + "%" : "..."));
+                stylePill(updateBannerPill, p >= 0 ? p + "%" : "...", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+                if (updateStatusPill != null) {
+                    stylePill(updateStatusPill, p >= 0 ? "⬇ " + p + "%" : "⬇ ...", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+                }
+            } else if (ready) {
+                updateBannerSub.setText("(ເວີຊັນເກົ່າ: " + curVer + ") • ດາວໂຫຼດແລ້ວ ກົດເພື່ອຕິດຕັ້ງ");
+                stylePill(updateBannerPill, "📲 ຕິດຕັ້ງ", UiTheme.GOLD, UiTheme.BG_BASE);
+                if (updateStatusPill != null) {
+                    stylePill(updateStatusPill, "ພ້ອມຕິດຕັ້ງ", UiTheme.GOLD_DIM, UiTheme.GOLD);
+                }
+            } else {
+                updateBannerSub.setText("(ເວີຊັນເກົ່າ: " + curVer + ") • ແຕະເພື່ອດາວໂຫຼດ");
+                stylePill(updateBannerPill, "⬇ ດາວໂຫຼດ", UiTheme.EMERALD, UiTheme.BG_BASE);
+                if (updateStatusPill != null) {
+                    stylePill(updateStatusPill, "ໃໝ່: " + rel.tagName, UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+                }
             }
+            updateBannerCard.setVisibility(View.VISIBLE);
         } else {
             updateBannerCard.setVisibility(View.GONE);
             if (updateStatusPill != null && rel != null && rel.error == null) {
@@ -2067,6 +2032,7 @@ public class MainActivity extends Activity {
         syncCategorySwitches();
         refreshCustomDomains();
         refreshDnsModePills();
+        GitHubUpdater.cleanupStaleApk(this);
         refreshUpdateVersionCard();
         updateUi();
         GitHubUpdater.autoCheckIfDue(this, info -> {
@@ -2074,11 +2040,8 @@ public class MainActivity extends Activity {
             if (info != null && info.updateAvailable && !info.tagName.equals(lastAlertedUpdateTag)) {
                 lastAlertedUpdateTag = info.tagName;
                 notifyNewVersion(info);
-                if (!isFinishing()) {
-                    showUpdateDialog(info);
-                }
             }
-        });
+        }, this::updateUi);
         handler.post(refresher);
     }
 
