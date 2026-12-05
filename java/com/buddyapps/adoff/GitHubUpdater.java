@@ -36,8 +36,8 @@ public final class GitHubUpdater {
     private static final String KEY_AUTO_CHECK = "auto_check";
     private static final String KEY_LAST_CHECK_MS = "last_check_ms";
 
-    // Set your default "owner/repo" here (or configure it anytime inside Settings -> GitHub Update)
-    public static final String DEFAULT_REPO = "";
+    // Default GitHub Releases repo for TOE3K real-time updates
+    public static final String DEFAULT_REPO = "hmongcodequest/toe3k-update";
     private static final long AUTO_CHECK_INTERVAL_MS = 60_000L; // 1 minute cooldown
 
     public static final class ReleaseInfo {
@@ -88,7 +88,8 @@ public final class GitHubUpdater {
     public static String getRepo(Context c) {
         if (c == null) return DEFAULT_REPO;
         SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return sp.getString(KEY_REPO, DEFAULT_REPO);
+        String val = sp.getString(KEY_REPO, "");
+        return val.isEmpty() ? DEFAULT_REPO : val;
     }
 
     public static String normalizeRepo(String raw) {

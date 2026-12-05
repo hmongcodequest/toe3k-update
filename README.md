@@ -9,13 +9,14 @@ Android Split-DNS Ad Blocker + TOE3K PRO License System & Real-time GitHub Auto-
 
 ## Push to GitHub
 ```bash
-git remote add origin https://github.com/<USERNAME>/<REPO>.git
+git remote add origin https://github.com/hmongcodequest/toe3k.git
+git remote add update https://github.com/hmongcodequest/toe3k-update.git
 git push -u origin main
 ```
 
 ## Release a New Version (for Real-time In-App Updates)
 1. Bump `versionCode` and `versionName` in `app.properties`.
-2. Commit and push a tag `vX.Y` (e.g., `git tag v3.5 && git push origin v3.5`), or create a Release on GitHub and attach `build/app.apk`.
-3. In TOE3K Settings -> **ອັບເດດ Real-time (GitHub)**, enter `<USERNAME>/<REPO>` and save.
+2. Push tag `vX.Y` to `hmongcodequest/toe3k-update` (e.g., `git push update main && git tag v3.5 && git push update v3.5`), or create a Release on `github.com/hmongcodequest/toe3k-update` and attach `app.apk`.
+3. TOE3K checks `hmongcodequest/toe3k-update` automatically on launch and in Settings -> **ອັບເດດ Real-time (GitHub)**.
 
 > Note: Never commit private signing keys or `toe3k-keygen/keys/private.b64` to a public repository.
