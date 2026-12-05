@@ -1271,22 +1271,25 @@ public class MainActivity extends Activity {
             int[] ids = android.view.InputDevice.getDeviceIds();
             for (int id : ids) {
                 android.view.InputDevice dev = android.view.InputDevice.getDevice(id);
-                if (dev == null) continue;
+                if (dev == null || dev.isVirtual()) continue;
                 int src = dev.getSources();
-                boolean isPad = (src & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD
-                        || (src & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK;
-                if (isPad && !dev.isVirtual()) {
+                boolean hasJoy = (src & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK;
+                boolean hasPad = (src & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD;
+                if (hasJoy) {
                     foundName = dev.getName();
                     break;
+                }
+                if (hasPad && foundName == null) {
+                    foundName = dev.getName();
                 }
             }
         } catch (Throwable ignored) {}
 
-        if (foundName != null) {
-            gpDeviceText.setText("✓ ເຊື່ອມຕໍ່ແລ້ວ: " + foundName);
+        if (!ShizukuBridge.getActiveDeviceName().isEmpty()) {
+            gpDeviceText.setText("✓ ເຊື່ອມຕໍ່ແລ້ວ: " + ShizukuBridge.getActiveDeviceName());
             gpDeviceText.setTextColor(UiTheme.EMERALD_LIGHT);
-        } else if (!ShizukuBridge.getActiveDeviceName().isEmpty()) {
-            gpDeviceText.setText("✓ Shizuku: " + ShizukuBridge.getActiveDeviceName());
+        } else if (foundName != null) {
+            gpDeviceText.setText("✓ ເຊື່ອມຕໍ່ແລ້ວ: " + foundName);
             gpDeviceText.setTextColor(UiTheme.EMERALD_LIGHT);
         } else {
             gpDeviceText.setText("○ ຍັງບໍ່ພົບຈອຍເກມ — ກະລຸນາເຊື່ອມຕໍ່ Bluetooth ຫຼື USB");
@@ -1319,6 +1322,8 @@ public class MainActivity extends Activity {
             stylePill(gpShizukuPill, "ເປີດ Shizuku", UiTheme.AMBER_DIM, UiTheme.AMBER);
         } else if (!ShizukuBridge.hasPermission()) {
             stylePill(gpShizukuPill, "ຂໍອະນຸຍາດ", UiTheme.GOLD_DIM, UiTheme.GOLD);
+        } else if (ShizukuBridge.isStreaming() && ShizukuBridge.isTouchInjectorActive()) {
+            stylePill(gpShizukuPill, "MultiTouch ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
         } else if (ShizukuBridge.isStreaming()) {
             stylePill(gpShizukuPill, "Streaming ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
         } else {
@@ -1347,11 +1352,17 @@ public class MainActivity extends Activity {
     }
 
     private void syncGamepadStream() {
-        if (GamepadConfig.isMapperEnabled(this)
-                && (GamepadConfig.isShizukuAnalogEnabled(this) || GamepadConfig.isHideFromGame(this))) {
-            ShizukuBridge.startAnalogStream(this);
+        if (GamepadConfig.isMapperEnabled(this)) {
+            ShizukuBridge.startTouchInjector(this);
+            if (GamepadConfig.isShizukuAnalogEnabled(this) || GamepadConfig.isHideFromGame(this)) {
+                ShizukuBridge.startAnalogStream(this);
+            } else {
+                ShizukuBridge.stopAnalogStream();
+            }
         } else {
             ShizukuBridge.stopAnalogStream();
+            ShizukuBridge.stopTouchInjector();
+            GamepadEngine.releaseAllInputs();
         }
     }
 
@@ -1374,12 +1385,35 @@ public class MainActivity extends Activity {
 
     private void openImeChooser() {
         if (!Toe3kGamepadIme.isImeEnabled(this)) {
-            try {
-                startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
-                Toast.makeText(this, "ເປີດສະວິດ TOE3K Gamepad IME ແລ້ວກັບມາເລືອກ", Toast.LENGTH_LONG).show();
-            } catch (Throwable ignored) {}
+            if (ShizukuBridge.hasPermission() || ShizukuBridge.isExclusiveGrabbed()) {
+                new Thread(() -> {
+                    boolean ok = ShizukuBridge.enableGamepadImePrivileged(this);
+                    runOnUiThread(() -> {
+                        updateGamepadUi();
+                        if (ok) {
+                            Toast.makeText(this, "ເປີດ TOE3K Gamepad IME ສຳເລັດ ✓ — ເລືອກໃຊ້ໄດ້ເລີຍ", Toast.LENGTH_SHORT).show();
+                            showImePickerSafe();
+                        } else {
+                            openSystemImeSettings();
+                        }
+                    });
+                }).start();
+                return;
+            }
+            openSystemImeSettings();
             return;
         }
+        showImePickerSafe();
+    }
+
+    private void openSystemImeSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
+            Toast.makeText(this, "ເປີດສະວິດ TOE3K Gamepad IME ແລ້ວກັບມາເລືອກ", Toast.LENGTH_LONG).show();
+        } catch (Throwable ignored) {}
+    }
+
+    private void showImePickerSafe() {
         try {
             android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager)
                     getSystemService(INPUT_METHOD_SERVICE);
@@ -1414,7 +1448,9 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (event.getRepeatCount() == 0 && GamepadEngine.mapKeyCode(event.getKeyCode()) != null) {
+        if (!ShizukuBridge.isStreaming()
+                && event.getRepeatCount() == 0
+                && GamepadEngine.mapKeyCode(event.getKeyCode()) != null) {
             boolean down = event.getAction() == android.view.KeyEvent.ACTION_DOWN;
             GamepadEngine.onDigitalInput(GamepadEngine.mapKeyCode(event.getKeyCode()), down, false);
         }
@@ -1423,7 +1459,8 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchGenericMotionEvent(android.view.MotionEvent ev) {
-        if ((ev.getSource() & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK
+        if (!ShizukuBridge.isStreaming()
+                && (ev.getSource() & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK
                 && ev.getAction() == android.view.MotionEvent.ACTION_MOVE) {
             float lx = ev.getAxisValue(android.view.MotionEvent.AXIS_X);
             float ly = ev.getAxisValue(android.view.MotionEvent.AXIS_Y);

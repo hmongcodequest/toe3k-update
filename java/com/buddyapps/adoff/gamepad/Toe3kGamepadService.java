@@ -259,7 +259,12 @@ public class Toe3kGamepadService extends AccessibilityService {
 
         if (!ok) {
             gestureInFlight = false;
-            touches.clear();
+            Iterator<ActiveTouch> it = touches.values().iterator();
+            while (it.hasNext()) {
+                ActiveTouch at = it.next();
+                if (at.releasing) it.remove();
+                else at.stroke = null;
+            }
         }
     }
 

@@ -94,7 +94,7 @@
                 <action android:name="android.view.InputMethod" />
             </intent-filter>
             <meta-data
-                android:name="android.view.inputmethod"
+                android:name="android.view.im"
                 android:resource="@xml/gamepad_ime" />
         </service>
     </application>

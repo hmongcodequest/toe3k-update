@@ -45,6 +45,7 @@ public final class ShizukuBridge {
     private static volatile boolean permissionGranted = false;
     private static volatile boolean readingEvents = false;
     private static volatile boolean exclusiveGrabbed = false;
+    private static volatile boolean touchInjectorReady = false;
     private static volatile String activeDevicePath = "";
     private static volatile String activeDeviceName = "";
     private static volatile String lastError = "";
@@ -52,6 +53,12 @@ public final class ShizukuBridge {
     private static IBinder activeProcBinder;
     private static Process activeSuProcess;
     private static OutputStream activeKeepAliveOut;
+
+    private static final Object touchWriteLock = new Object();
+    private static Thread touchThread;
+    private static IBinder touchProcBinder;
+    private static Process touchSuProcess;
+    private static OutputStream touchStdin;
 
     private static final Binder APP_CALLBACK = new Binder() {
         @Override
@@ -153,6 +160,7 @@ public final class ShizukuBridge {
     public static int getServerVersion() { return serverVersion; }
     public static boolean isStreaming() { return readingEvents; }
     public static boolean isExclusiveGrabbed() { return readingEvents && exclusiveGrabbed; }
+    public static boolean isTouchInjectorActive() { return touchInjectorReady && touchStdin != null; }
     public static String getActiveDeviceName() { return activeDeviceName; }
     public static String getLastError() { return lastError; }
 
@@ -320,7 +328,8 @@ public final class ShizukuBridge {
 
     private static boolean runNativeEvgrab(String stagedPath, boolean grab) {
         String tmpBin = "/data/local/tmp/toe3k_evgrab";
-        String shellCmd = "cp \"" + stagedPath + "\" " + tmpBin
+        String shellCmd = "pkill -9 -x toe3k_evgrab 2>/dev/null || killall -9 toe3k_evgrab 2>/dev/null || true; "
+                + "cp \"" + stagedPath + "\" " + tmpBin
                 + " && chmod 755 " + tmpBin
                 + " && exec " + tmpBin + (grab ? " --grab" : " --nograb");
 
@@ -349,7 +358,8 @@ public final class ShizukuBridge {
         Map<Integer, AxisRange> ranges = new HashMap<Integer, AxisRange>();
         float lx = 0f, ly = 0f, rx = 0f, ry = 0f;
         int hatX = 0, hatY = 0;
-        boolean l2Down = false, r2Down = false;
+        boolean l2KeyDown = false, l2AxisDown = false, l2Merged = false;
+        boolean r2KeyDown = false, r2AxisDown = false, r2Merged = false;
         boolean dirtyLeft = false, dirtyRight = false;
         boolean gotHeader = false;
 
@@ -383,9 +393,28 @@ public final class ShizukuBridge {
                     if (p.length >= 3) {
                         int code = Integer.parseInt(p[1]);
                         int val = Integer.parseInt(p[2]);
-                        String id = mapKernelKeyCode(code);
-                        if (id != null && val != 2) { // ignore repeat=2
-                            GamepadEngine.onDigitalInput(id, val != 0, true);
+                        if (val != 2) { // ignore repeat=2
+                            boolean down = val != 0;
+                            if (code == 312) { // BTN_TL2
+                                l2KeyDown = down;
+                                boolean merged = l2KeyDown || l2AxisDown;
+                                if (merged != l2Merged) {
+                                    l2Merged = merged;
+                                    GamepadEngine.onDigitalInput("BTN_L2", merged, true);
+                                }
+                            } else if (code == 313) { // BTN_TR2
+                                r2KeyDown = down;
+                                boolean merged = r2KeyDown || r2AxisDown;
+                                if (merged != r2Merged) {
+                                    r2Merged = merged;
+                                    GamepadEngine.onDigitalInput("BTN_R2", merged, true);
+                                }
+                            } else {
+                                String id = mapKernelKeyCode(code);
+                                if (id != null) {
+                                    GamepadEngine.onDigitalInput(id, down, true);
+                                }
+                            }
                         }
                     }
                 } else if (line.startsWith("A ")) {
@@ -408,17 +437,19 @@ public final class ShizukuBridge {
                             dirtyRight = true;
                         } else if (code == 10) { // ABS_BRAKE -> L2
                             float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
-                            boolean nowDown = t > 0.35f;
-                            if (nowDown != l2Down) {
-                                l2Down = nowDown;
-                                GamepadEngine.onDigitalInput("BTN_L2", nowDown, true);
+                            l2AxisDown = l2AxisDown ? (t > 0.25f) : (t > 0.35f);
+                            boolean merged = l2KeyDown || l2AxisDown;
+                            if (merged != l2Merged) {
+                                l2Merged = merged;
+                                GamepadEngine.onDigitalInput("BTN_L2", merged, true);
                             }
                         } else if (code == 9) { // ABS_GAS -> R2
                             float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
-                            boolean nowDown = t > 0.35f;
-                            if (nowDown != r2Down) {
-                                r2Down = nowDown;
-                                GamepadEngine.onDigitalInput("BTN_R2", nowDown, true);
+                            r2AxisDown = r2AxisDown ? (t > 0.25f) : (t > 0.35f);
+                            boolean merged = r2KeyDown || r2AxisDown;
+                            if (merged != r2Merged) {
+                                r2Merged = merged;
+                                GamepadEngine.onDigitalInput("BTN_R2", merged, true);
                             }
                         } else if (code == 16) { // ABS_HAT0X
                             if (hatX != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_LEFT", true, true);
@@ -449,6 +480,7 @@ public final class ShizukuBridge {
             if (!gotHeader) lastError = "ຕ້ອງການ Root (KernelSU)";
         } finally {
             exclusiveGrabbed = false;
+            GamepadEngine.releaseAllInputs();
         }
         return gotHeader;
     }
@@ -548,6 +580,132 @@ public final class ShizukuBridge {
         readerThread = null;
         if (t != null) t.interrupt();
         activeDevicePath = "";
+    }
+
+    public static synchronized void startTouchInjector(final Context context) {
+        if (touchThread != null && touchThread.isAlive()) return;
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        final String apkPath = app.getApplicationInfo().sourceDir;
+        if (apkPath == null || apkPath.isEmpty()) return;
+
+        touchInjectorReady = false;
+        touchThread = new Thread(() -> {
+            InputStream stdout = null;
+            try {
+                String cmd = "CLASSPATH=\"" + apkPath + "\" exec app_process /system/bin "
+                        + "com.buddyapps.adoff.gamepad.TouchInjectorDaemon";
+                if (hasPermission()) {
+                    IBinder proc = spawnProcess(new String[]{"sh", "-c", cmd});
+                    touchProcBinder = proc;
+                    ParcelFileDescriptor outPfd = getProcFd(proc, 1);
+                    ParcelFileDescriptor inPfd = getProcFd(proc, 0);
+                    if (inPfd != null) touchStdin = new ParcelFileDescriptor.AutoCloseOutputStream(inPfd);
+                    if (outPfd != null) stdout = new ParcelFileDescriptor.AutoCloseInputStream(outPfd);
+                } else {
+                    Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                    touchSuProcess = p;
+                    touchStdin = p.getOutputStream();
+                    stdout = p.getInputStream();
+                }
+                if (stdout == null) return;
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(stdout))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("INJECT_READY")) {
+                            touchInjectorReady = true;
+                        } else if (line.startsWith("INJECT_ERR")) {
+                            touchInjectorReady = false;
+                            lastError = line;
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                touchInjectorReady = false;
+                stopTouchInjector();
+            }
+        }, "toe3k-touchinj");
+        touchThread.start();
+    }
+
+    public static synchronized void stopTouchInjector() {
+        touchInjectorReady = false;
+        synchronized (touchWriteLock) {
+            OutputStream os = touchStdin;
+            touchStdin = null;
+            if (os != null) {
+                try {
+                    os.write("R\nQ\n".getBytes("UTF-8"));
+                    os.flush();
+                } catch (Throwable ignored) {}
+                try { os.close(); } catch (Throwable ignored) {}
+            }
+        }
+        Process su = touchSuProcess;
+        touchSuProcess = null;
+        if (su != null) {
+            try { su.destroy(); } catch (Throwable ignored) {}
+        }
+        IBinder b = touchProcBinder;
+        touchProcBinder = null;
+        if (b != null) destroyProc(b);
+        Thread t = touchThread;
+        touchThread = null;
+        if (t != null && t != Thread.currentThread()) t.interrupt();
+    }
+
+    public static void sendTouchDown(String id, float xNorm, float yNorm) {
+        writeTouchCmd(String.format(java.util.Locale.US, "D %s %.4f %.4f\n", id, xNorm, yNorm));
+    }
+
+    public static void sendTouchMove(String id, float xNorm, float yNorm) {
+        writeTouchCmd(String.format(java.util.Locale.US, "M %s %.4f %.4f\n", id, xNorm, yNorm));
+    }
+
+    public static void sendTouchUp(String id) {
+        writeTouchCmd("U " + id + "\n");
+    }
+
+    public static void sendTouchReleaseAll() {
+        writeTouchCmd("R\n");
+    }
+
+    private static void writeTouchCmd(String cmd) {
+        synchronized (touchWriteLock) {
+            OutputStream os = touchStdin;
+            if (os == null || !touchInjectorReady) return;
+            try {
+                os.write(cmd.getBytes("UTF-8"));
+                os.flush();
+            } catch (Throwable t) {
+                touchInjectorReady = false;
+            }
+        }
+    }
+
+    public static boolean enableGamepadImePrivileged(Context c) {
+        if (c == null) return false;
+        String imeId = c.getPackageName() + "/.gamepad.Toe3kGamepadIme";
+        String cmd = "ime enable " + imeId;
+        try {
+            if (hasPermission()) {
+                IBinder proc = spawnProcess(new String[]{"sh", "-c", cmd});
+                ParcelFileDescriptor pfd = getProcFd(proc, 1);
+                if (pfd != null) {
+                    try (BufferedReader br = new BufferedReader(
+                            new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(pfd)))) {
+                        while (br.readLine() != null) {}
+                    }
+                }
+                destroyProc(proc);
+            } else {
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                p.waitFor();
+            }
+        } catch (Throwable ignored) {}
+        return Toe3kGamepadIme.isImeEnabled(c);
     }
 
     private static DeviceDescriptor findGamepadDevice() throws Exception {

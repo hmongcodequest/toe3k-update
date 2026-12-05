@@ -1,14 +1,16 @@
 package com.buddyapps.adoff.gamepad;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.view.KeyEvent;
 
 import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Coordinates gamepad digital keys (from IME or Shizuku) and analog axes (from Shizuku)
- * to dispatch touch controls and live tester updates.
+ * Coordinates gamepad digital keys (from IME or Shizuku/evgrab) and analog axes
+ * to dispatch smooth multi-touch controls via TouchInjectorDaemon (preferred) or AccessibilityService.
  */
 public final class GamepadEngine {
 
@@ -16,13 +18,46 @@ public final class GamepadEngine {
         void onTesterEvent(String lastButton, float lx, float ly, float rx, float ry);
     }
 
+    private static final long STEER_CENTER_RELEASE_DELAY_MS = 140L;
+
     private static volatile Context appContext;
     private static volatile TesterListener testerListener;
     private static volatile String lastInputLabel = "-";
     private static volatile float lastLx = 0f, lastLy = 0f, lastRx = 0f, lastRy = 0f;
-    private static final Set<String> pressedFromShizuku = new HashSet<String>();
+
+    private static final Object stickLock = new Object();
+    private static Handler timerHandler;
     private static boolean leftStickActive = false;
     private static boolean rightStickActive = false;
+    private static boolean leftReleaseScheduled = false;
+    private static boolean rightReleaseScheduled = false;
+    private static final Set<String> activeDigitalButtons = new HashSet<String>();
+
+    private static final Runnable releaseLeftTask = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (stickLock) {
+                leftReleaseScheduled = false;
+                if (leftStickActive) {
+                    leftStickActive = false;
+                    dispatchTouchUp("STICK_LEFT");
+                }
+            }
+        }
+    };
+
+    private static final Runnable releaseRightTask = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (stickLock) {
+                rightReleaseScheduled = false;
+                if (rightStickActive) {
+                    rightStickActive = false;
+                    dispatchTouchUp("STICK_RIGHT");
+                }
+            }
+        }
+    };
 
     private GamepadEngine() {}
 
@@ -31,6 +66,16 @@ public final class GamepadEngine {
             appContext = c.getApplicationContext();
             GamepadConfig.load(appContext);
         }
+        ensureTimer();
+    }
+
+    private static synchronized Handler ensureTimer() {
+        if (timerHandler == null) {
+            HandlerThread ht = new HandlerThread("toe3k-engine-timer");
+            ht.start();
+            timerHandler = new Handler(ht.getLooper());
+        }
+        return timerHandler;
     }
 
     public static void setTesterListener(TesterListener listener) {
@@ -63,38 +108,36 @@ public final class GamepadEngine {
         init(c);
         String id = mapKeyCode(keyCode);
         if (id == null) return false;
-        // Deduplicate when Shizuku is already streaming this button directly from /dev/input
+        // When Shizuku/evgrab streams directly from /dev/input, avoid duplicate race from IME.
         if (ShizukuBridge.isStreaming()) {
-            synchronized (pressedFromShizuku) {
-                if (pressedFromShizuku.contains(id)) return true;
-            }
+            return GamepadConfig.isMapperEnabled(c);
         }
         onDigitalInput(id, isDown, false);
         return GamepadConfig.isMapperEnabled(c);
     }
 
     public static void onDigitalInput(String id, boolean isDown, boolean fromShizuku) {
-        if (fromShizuku) {
-            synchronized (pressedFromShizuku) {
-                if (isDown) pressedFromShizuku.add(id);
-                else pressedFromShizuku.remove(id);
-            }
-        }
         lastInputLabel = id + (isDown ? " (DOWN)" : " (UP)");
         notifyTester();
 
         Context ctx = appContext;
         if (ctx == null || !GamepadConfig.isMapperEnabled(ctx)) return;
-        Toe3kGamepadService svc = Toe3kGamepadService.instance;
-        if (svc == null) return;
 
         GamepadConfig.ControlMapping m = GamepadConfig.get(ctx, id);
         if (m == null || !m.enabled) return;
 
+        synchronized (activeDigitalButtons) {
+            if (isDown) {
+                if (!activeDigitalButtons.add(id)) return;
+            } else {
+                if (!activeDigitalButtons.remove(id)) return;
+            }
+        }
+
         if (isDown) {
-            svc.setTouchDown(id, m.xNorm, m.yNorm);
+            dispatchTouchDown(id, m.xNorm, m.yNorm);
         } else {
-            svc.releaseTouch(id);
+            dispatchTouchUp(id);
         }
     }
 
@@ -110,44 +153,137 @@ public final class GamepadEngine {
 
         Context ctx = appContext;
         if (ctx == null || !GamepadConfig.isMapperEnabled(ctx)) return;
-        Toe3kGamepadService svc = Toe3kGamepadService.instance;
-        if (svc == null) return;
 
         GamepadConfig.ControlMapping m = GamepadConfig.get(ctx, stickId);
         if (m == null || !m.enabled) return;
 
         float dz = GamepadConfig.getDeadzone(ctx);
+        Handler h = ensureTimer();
+
         if ("STICK_LEFT".equals(stickId)) {
-            if (Math.abs(x) < dz && Math.abs(y) < dz) {
-                if (leftStickActive) {
-                    leftStickActive = false;
-                    svc.releaseTouch(stickId);
+            boolean isSteer = (m.type == GamepadConfig.TYPE_STEER_STICK);
+            boolean inDeadzone = isSteer ? (Math.abs(x) < dz) : (Math.hypot(x, y) < dz);
+
+            synchronized (stickLock) {
+                if (inDeadzone) {
+                    if (leftStickActive) {
+                        // Keep touch anchored at center briefly so rapid Left <-> Right never drops the wheel.
+                        dispatchTouchMove(stickId, m.xNorm, m.yNorm);
+                        if (!leftReleaseScheduled) {
+                            leftReleaseScheduled = true;
+                            h.postDelayed(releaseLeftTask, STEER_CENTER_RELEASE_DELAY_MS);
+                        }
+                    }
+                    return;
                 }
-                return;
+
+                if (leftReleaseScheduled) {
+                    leftReleaseScheduled = false;
+                    h.removeCallbacks(releaseLeftTask);
+                }
+
+                float effX = rescaleDeadzone(x, dz);
+                float effY = isSteer ? 0f : rescaleDeadzone(y, dz);
+                float targetX = clamp(m.xNorm + effX * m.radiusNorm, 0.01f, 0.99f);
+                float targetY = clamp(isSteer ? m.yNorm : (m.yNorm + effY * m.radiusNorm), 0.02f, 0.98f);
+
+                if (!leftStickActive) {
+                    leftStickActive = true;
+                    dispatchTouchDown(stickId, m.xNorm, m.yNorm);
+                }
+                dispatchTouchMove(stickId, targetX, targetY);
             }
-            float targetX = m.xNorm + x * m.radiusNorm;
-            float targetY = (m.type == GamepadConfig.TYPE_STEER_STICK) ? m.yNorm : (m.yNorm + y * m.radiusNorm);
-            if (!leftStickActive) {
-                leftStickActive = true;
-                svc.setTouchDown(stickId, m.xNorm, m.yNorm);
-            }
-            svc.moveTouch(stickId, targetX, targetY);
         } else {
-            if (Math.abs(x) < dz && Math.abs(y) < dz) {
-                if (rightStickActive) {
-                    rightStickActive = false;
-                    svc.releaseTouch(stickId);
+            boolean inDeadzone = Math.hypot(x, y) < dz;
+            synchronized (stickLock) {
+                if (inDeadzone) {
+                    if (rightStickActive && !rightReleaseScheduled) {
+                        dispatchTouchMove(stickId, m.xNorm, m.yNorm);
+                        rightReleaseScheduled = true;
+                        h.postDelayed(releaseRightTask, STEER_CENTER_RELEASE_DELAY_MS);
+                    }
+                    return;
                 }
-                return;
+
+                if (rightReleaseScheduled) {
+                    rightReleaseScheduled = false;
+                    h.removeCallbacks(releaseRightTask);
+                }
+
+                float effX = rescaleDeadzone(x, dz);
+                float effY = rescaleDeadzone(y, dz);
+                float targetX = clamp(m.xNorm + effX * m.radiusNorm, 0.01f, 0.99f);
+                float targetY = clamp(m.yNorm + effY * m.radiusNorm, 0.02f, 0.98f);
+
+                if (!rightStickActive) {
+                    rightStickActive = true;
+                    dispatchTouchDown(stickId, m.xNorm, m.yNorm);
+                }
+                dispatchTouchMove(stickId, targetX, targetY);
             }
-            float targetX = m.xNorm + x * m.radiusNorm;
-            float targetY = m.yNorm + y * m.radiusNorm;
-            if (!rightStickActive) {
-                rightStickActive = true;
-                svc.setTouchDown(stickId, m.xNorm, m.yNorm);
-            }
-            svc.moveTouch(stickId, targetX, targetY);
         }
+    }
+
+    public static void releaseAllInputs() {
+        Handler h = timerHandler;
+        synchronized (stickLock) {
+            if (h != null) {
+                h.removeCallbacks(releaseLeftTask);
+                h.removeCallbacks(releaseRightTask);
+            }
+            leftReleaseScheduled = false;
+            rightReleaseScheduled = false;
+            leftStickActive = false;
+            rightStickActive = false;
+        }
+        synchronized (activeDigitalButtons) {
+            activeDigitalButtons.clear();
+        }
+        if (ShizukuBridge.isTouchInjectorActive()) {
+            ShizukuBridge.sendTouchReleaseAll();
+        }
+        Toe3kGamepadService svc = Toe3kGamepadService.instance;
+        if (svc != null) {
+            svc.releaseAllTouches();
+        }
+    }
+
+    private static void dispatchTouchDown(String id, float xNorm, float yNorm) {
+        if (ShizukuBridge.isTouchInjectorActive()) {
+            ShizukuBridge.sendTouchDown(id, xNorm, yNorm);
+            return;
+        }
+        Toe3kGamepadService svc = Toe3kGamepadService.instance;
+        if (svc != null) svc.setTouchDown(id, xNorm, yNorm);
+    }
+
+    private static void dispatchTouchMove(String id, float xNorm, float yNorm) {
+        if (ShizukuBridge.isTouchInjectorActive()) {
+            ShizukuBridge.sendTouchMove(id, xNorm, yNorm);
+            return;
+        }
+        Toe3kGamepadService svc = Toe3kGamepadService.instance;
+        if (svc != null) svc.moveTouch(id, xNorm, yNorm);
+    }
+
+    private static void dispatchTouchUp(String id) {
+        if (ShizukuBridge.isTouchInjectorActive()) {
+            ShizukuBridge.sendTouchUp(id);
+            return;
+        }
+        Toe3kGamepadService svc = Toe3kGamepadService.instance;
+        if (svc != null) svc.releaseTouch(id);
+    }
+
+    private static float rescaleDeadzone(float v, float dz) {
+        float abs = Math.abs(v);
+        if (abs <= dz) return 0f;
+        float norm = (abs - dz) / Math.max(0.01f, 1f - dz);
+        return Math.copySign(Math.min(1f, norm), v);
+    }
+
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
     }
 
     private static void notifyTester() {
