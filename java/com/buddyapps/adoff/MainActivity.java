@@ -32,12 +32,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.buddyapps.adoff.gamepad.GamepadConfig;
-import com.buddyapps.adoff.gamepad.GamepadEngine;
-import com.buddyapps.adoff.gamepad.GamepadOverlay;
-import com.buddyapps.adoff.gamepad.ShizukuBridge;
-import com.buddyapps.adoff.gamepad.Toe3kGamepadIme;
-import com.buddyapps.adoff.gamepad.Toe3kGamepadService;
 import com.buddyapps.adoff.ui.NavBarView;
 import com.buddyapps.adoff.ui.ShieldHeroView;
 import com.buddyapps.adoff.ui.UiKit;
@@ -115,20 +109,6 @@ public class MainActivity extends Activity {
     private TextView privateDnsStatusPill;
     private final TextView[] dnsOptionPills = new TextView[5];
     private TextView dnsBenchResult;
-    private TextView gpDeviceText;
-    private TextView gpTesterText;
-    private TextView gpA11yPill;
-    private TextView gpOverlayPill;
-    private TextView gpImePill;
-    private TextView gpShizukuPill;
-    private TextView gpGrabPill;
-    private Switch gpMapperSwitch;
-    private Switch gpShizukuSwitch;
-    private Switch gpHideSwitch;
-    private final TextView[] gpSteerModePills = new TextView[3];
-    private TextView gpSteerModeHint;
-    private boolean ignoreGpSwitches = false;
-    private LinearLayout gpMappingsContainer;
     private TextView updateStatusPill;
     private TextView updateVersionMain;
     private TextView updateVersionOld;
@@ -164,7 +144,6 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         GitHubUpdater.cleanupStaleApk(this);
         Blocklist.load(this);
-        GamepadEngine.init(this);
 
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
@@ -185,7 +164,6 @@ public class MainActivity extends Activity {
         pages = new ScrollView[]{
                 wrapPage(buildDashboardPage()),
                 wrapPage(buildAdsPage()),
-                wrapPage(buildGamepadPage()),
                 wrapPage(buildSettingsPage())
         };
         for (int i = 0; i < pages.length; i++) {
@@ -198,10 +176,9 @@ public class MainActivity extends Activity {
                 new int[]{
                         R.drawable.ic_nav_dashboard,
                         R.drawable.ic_nav_ads,
-                        R.drawable.ic_nav_gamepad,
                         R.drawable.ic_nav_settings
                 },
-                new String[]{"Dashboard", "Ads", "Gamepad", "Settings"}
+                new String[]{"Dashboard", "Ads", "Settings"}
         );
         navBar.setOnTabSelectedListener(this::switchTab);
 
@@ -271,7 +248,6 @@ public class MainActivity extends Activity {
         String[] titles = {
                 "Truckers of Europe 3 Kang • Dashboard",
                 "Truckers of Europe 3 Kang • Ads",
-                "Truckers of Europe 3 Kang • Gamepad",
                 "Truckers of Europe 3 Kang • Settings"
         };
         if (headerSub != null) headerSub.setText(titles[index]);
@@ -939,7 +915,6 @@ public class MainActivity extends Activity {
         if (adsCountPill != null) {
             adsCountPill.setText(Blocklist.count() + " ໂດເມນ");
         }
-        updateGamepadUi();
     }
 
     private View buildLogCard() {
@@ -1018,521 +993,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 3: GAMEPAD (FULL: IME + SHIZUKU ANALOG + OVERLAY)
-    // =========================================================================
-
-    private View buildGamepadPage() {
-        LinearLayout col = pageContainer();
-
-        // 1. Controller & Live Tester card
-        LinearLayout devCard = UiKit.card(this, 16);
-        devCard.setBackground(UiKit.gradientCard(this,
-                Color.parseColor("#0D2142"), UiTheme.SURFACE, UiTheme.BORDER_ACTIVE, 20));
-        devCard.addView(UiKit.sectionLabel(this, "ຈອຍເກມທີ່ເຊື່ອມຕໍ່ (BLUETOOTH / USB)"));
-
-        gpDeviceText = UiKit.text(this, "ກຳລັງກວດຫາຈອຍເກມ...", 14.5f, UiTheme.TEXT_PRIMARY, true);
-        gpDeviceText.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 10));
-        devCard.addView(gpDeviceText);
-
-        LinearLayout testerBox = new LinearLayout(this);
-        testerBox.setOrientation(LinearLayout.VERTICAL);
-        testerBox.setBackground(UiKit.roundedRect(this, UiTheme.BG_BASE, UiTheme.BORDER, 1f, 12));
-        testerBox.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 10), UiTheme.dp(this, 12), UiTheme.dp(this, 10));
-        testerBox.addView(UiKit.text(this, "🎮 ທົດສອບປຸ່ມ & Analog Stick (ກົດຈອຍຕອນນີ້ໄດ້ເລີຍ)",
-                11.5f, UiTheme.EMERALD_LIGHT, true));
-        gpTesterText = UiKit.text(this, "ປຸ່ມ: -  •  LS: (0.00, 0.00)  •  RS: (0.00, 0.00)",
-                12.5f, UiTheme.TEXT_SECONDARY, false);
-        gpTesterText.setFontFeatureSettings("tnum");
-        gpTesterText.setPadding(0, UiTheme.dp(this, 4), 0, 0);
-        testerBox.addView(gpTesterText);
-        devCard.addView(testerBox);
-        col.addView(devCard);
-        col.addView(space(14));
-
-        // 2. Permissions & Services card
-        LinearLayout permCard = UiKit.card(this, 16);
-        TextView pLabel = UiKit.sectionLabel(this, "ການຕັ້ງຄ່າລະບົບ GAMEPAD (FULL MODE)");
-        pLabel.setPadding(0, 0, 0, UiTheme.dp(this, 8));
-        permCard.addView(pLabel);
-
-        gpA11yPill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
-        LinearLayout rA11y = UiKit.settingRow(this, "1. Accessibility (ສຳຜັດໜ້າຈໍ)",
-                "ແຕະເພື່ອເປີດ TOE3K Gamepad", gpA11yPill);
-        rA11y.setOnClickListener(v -> openAccessibilitySettings());
-        permCard.addView(rA11y);
-
-        gpOverlayPill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
-        LinearLayout rOv = UiKit.settingRow(this, "2. ສະແດງທັບແອັບອື່ນ (Overlay)",
-                "ສຳລັບລາກວາງຈຸດປຸ່ມເທິງໜ້າຈໍເກມ", gpOverlayPill);
-        rOv.setOnClickListener(v -> openOverlaySettings());
-        permCard.addView(rOv);
-
-        gpImePill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
-        LinearLayout rIme = UiKit.settingRow(this, "3. TOE3K Gamepad IME",
-                "ເປີດ ແລະ ເລືອກເປັນຄີບອດຕອນຫຼິ້ນ", gpImePill);
-        rIme.setOnClickListener(v -> openImeChooser());
-        permCard.addView(rIme);
-
-        gpShizukuPill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
-        LinearLayout rShi = UiKit.settingRow(this, "4. Shizuku (Analog 360° Full)",
-                "ອ່ານຄ່າ Joystick ໂດຍກົງແບບບໍ່ຕ້ອງ Root", gpShizukuPill);
-        rShi.setOnClickListener(v -> onShizukuRowClicked());
-        permCard.addView(rShi);
-
-        gpGrabPill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
-        LinearLayout rGrab = UiKit.settingRow(this, "5. ເຊື່ອງຈອຍຈາກເກມ (Exclusive Grab)",
-                "ລັອກຈອຍໃຫ້ຜ່ານ TOE3K 100% ບໍ່ຕີກັບເກມ (ຕ້ອງການ Root)", gpGrabPill);
-        rGrab.setOnClickListener(v -> {
-            syncGamepadStream();
-            handler.postDelayed(this::updateGamepadUi, 600);
-        });
-        permCard.addView(rGrab);
-
-        col.addView(permCard);
-        col.addView(space(14));
-
-        // 3. Controls & Overlay card
-        LinearLayout ctrlCard = UiKit.card(this, 16);
-        ctrlCard.addView(UiKit.sectionLabel(this, "ຄວບຄຸມ & ຈັດວາງປຸ່ມ TRUCKERS OF EUROPE 3"));
-
-        LinearLayout mapRow = new LinearLayout(this);
-        mapRow.setOrientation(LinearLayout.HORIZONTAL);
-        mapRow.setGravity(Gravity.CENTER_VERTICAL);
-        mapRow.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
-        LinearLayout mcol = new LinearLayout(this);
-        mcol.setOrientation(LinearLayout.VERTICAL);
-        mcol.addView(UiKit.text(this, "ເປີດໃຊ້ງານ Gamepad Mapper", 14.5f, UiTheme.TEXT_PRIMARY, true));
-        mcol.addView(UiKit.text(this, "ແປງປຸ່ມຈອຍ + Analog ເປັນການສຳຜັດໜ້າຈໍ", 11.5f, UiTheme.TEXT_SECONDARY, false));
-        gpMapperSwitch = new Switch(this);
-        UiKit.styleSwitch(this, gpMapperSwitch);
-        gpMapperSwitch.setOnCheckedChangeListener((b, checked) -> {
-            if (ignoreGpSwitches) return;
-            GamepadConfig.setMapperEnabled(this, checked);
-            syncGamepadStream();
-            updateGamepadUi();
-        });
-        mapRow.addView(mcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        mapRow.addView(gpMapperSwitch);
-        ctrlCard.addView(mapRow);
-
-        LinearLayout shiRow = new LinearLayout(this);
-        shiRow.setOrientation(LinearLayout.HORIZONTAL);
-        shiRow.setGravity(Gravity.CENTER_VERTICAL);
-        shiRow.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 12));
-        LinearLayout scol = new LinearLayout(this);
-        scol.setOrientation(LinearLayout.VERTICAL);
-        scol.addView(UiKit.text(this, "ໃຊ້ Shizuku Analog 360°", 14f, UiTheme.TEXT_PRIMARY, true));
-        scol.addView(UiKit.text(this, "ລ້ຽວພວງມາໄລແບບ Smooth ດ້ວຍ Left Stick", 11.5f, UiTheme.TEXT_SECONDARY, false));
-        gpShizukuSwitch = new Switch(this);
-        UiKit.styleSwitch(this, gpShizukuSwitch);
-        gpShizukuSwitch.setOnCheckedChangeListener((b, checked) -> {
-            if (ignoreGpSwitches) return;
-            GamepadConfig.setShizukuAnalogEnabled(this, checked);
-            syncGamepadStream();
-            updateGamepadUi();
-        });
-        shiRow.addView(scol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        shiRow.addView(gpShizukuSwitch);
-        ctrlCard.addView(shiRow);
-
-        LinearLayout hideRow = new LinearLayout(this);
-        hideRow.setOrientation(LinearLayout.HORIZONTAL);
-        hideRow.setGravity(Gravity.CENTER_VERTICAL);
-        hideRow.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 12));
-        LinearLayout hcol = new LinearLayout(this);
-        hcol.setOrientation(LinearLayout.VERTICAL);
-        hcol.addView(UiKit.text(this, "ເຊື່ອງຈອຍຈາກເກມ (ບໍ່ໃຫ້ຕີກັນ)", 14f, UiTheme.TEXT_PRIMARY, true));
-        hcol.addView(UiKit.text(this, "ລັອກ EVIOCGRAB ເພື່ອໃຫ້ເກມເບິ່ງບໍ່ເຫັນຈອຍເກມ", 11.5f, UiTheme.TEXT_SECONDARY, false));
-        gpHideSwitch = new Switch(this);
-        UiKit.styleSwitch(this, gpHideSwitch);
-        gpHideSwitch.setOnCheckedChangeListener((b, checked) -> {
-            if (ignoreGpSwitches) return;
-            GamepadConfig.setHideFromGame(this, checked);
-            ShizukuBridge.stopAnalogStream();
-            syncGamepadStream();
-            handler.postDelayed(this::updateGamepadUi, 400);
-        });
-        hideRow.addView(hcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        hideRow.addView(gpHideSwitch);
-        ctrlCard.addView(hideRow);
-
-        TextView smLabel = UiKit.text(this, "ໂໝດພວງມາໄລ (Steering Mode)", 14f, UiTheme.TEXT_PRIMARY, true);
-        smLabel.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 4));
-        ctrlCard.addView(smLabel);
-        gpSteerModeHint = UiKit.text(this, "", 11.5f, UiTheme.TEXT_SECONDARY, false);
-        gpSteerModeHint.setPadding(0, 0, 0, UiTheme.dp(this, 8));
-        ctrlCard.addView(gpSteerModeHint);
-
-        LinearLayout smRow = new LinearLayout(this);
-        smRow.setOrientation(LinearLayout.HORIZONTAL);
-        smRow.setPadding(0, 0, 0, UiTheme.dp(this, 14));
-        String[] smNames = {"Hybrid ໃນເກມ ★", "ວົງມົນ 360° Touch", "ປຸ່ມ ◀ ▶"};
-        for (int i = 0; i < 3; i++) {
-            final int modeIdx = i;
-            TextView pill = UiKit.pill(this, smNames[i], UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
-            pill.setGravity(Gravity.CENTER);
-            pill.setPadding(UiTheme.dp(this, 8), UiTheme.dp(this, 8), UiTheme.dp(this, 8), UiTheme.dp(this, 8));
-            pill.setOnClickListener(v -> {
-                GamepadConfig.setSteerMode(this, modeIdx);
-                GamepadEngine.releaseAllInputs();
-                ShizukuBridge.stopAnalogStream();
-                syncGamepadStream();
-                updateGamepadUi();
-                handler.postDelayed(this::updateGamepadUi, 500);
-            });
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) slp.leftMargin = UiTheme.dp(this, 6);
-            gpSteerModePills[i] = pill;
-            smRow.addView(pill, slp);
-        }
-        ctrlCard.addView(smRow);
-
-        Button overlayBtn = UiKit.actionButton(this, "🎯  ເປີດໜ້າຈໍລອຍຈັດວາງປຸ່ມ (Overlay)",
-                UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT, UiTheme.EMERALD);
-        overlayBtn.setOnClickListener(v -> {
-            if (!GamepadOverlay.canDraw(this)) {
-                openOverlaySettings();
-                Toast.makeText(this, "ກະລຸນາອະນຸຍາດ Display over other apps ກ່ອນ", Toast.LENGTH_LONG).show();
-                return;
-            }
-            if (GamepadOverlay.isShowing()) {
-                GamepadOverlay.hide();
-            } else {
-                GamepadOverlay.show(this, true);
-                Toast.makeText(this, "ເປີດ Overlay ແລ້ວ — ເຂົ້າເກມແລ້ວລາກປຸ່ມໃຫ້ຕົງຈຸດ!", Toast.LENGTH_LONG).show();
-            }
-        });
-        ctrlCard.addView(overlayBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        Button playGpBtn = UiKit.actionButton(this, "▶  ເປີດເກມພ້ອມ Gamepad",
-                UiTheme.BLUE, UiTheme.TEXT_PRIMARY, 0);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = UiTheme.dp(this, 10);
-        playGpBtn.setOnClickListener(v -> {
-            GamepadConfig.setMapperEnabled(this, true);
-            syncGamepadStream();
-            if (GamepadOverlay.canDraw(this) && !GamepadOverlay.isShowing()) {
-                GamepadOverlay.show(this, false);
-            }
-            onGameLaunchClicked();
-        });
-        ctrlCard.addView(playGpBtn, plp);
-
-        Button resetPresetBtn = UiKit.actionButton(this, "↺  ຄືນຄ່າ Preset Truckers of Europe 3",
-                UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.topMargin = UiTheme.dp(this, 10);
-        resetPresetBtn.setOnClickListener(v -> {
-            GamepadConfig.resetToDefault(this);
-            refreshGamepadMappingsList();
-            if (GamepadOverlay.isShowing()) GamepadOverlay.show(this, true);
-            Toast.makeText(this, "ຄືນຄ່າປຸ່ມສຳລັບ Truckers of Europe 3 ແລ້ວ ✓", Toast.LENGTH_SHORT).show();
-        });
-        ctrlCard.addView(resetPresetBtn, rlp);
-
-        col.addView(ctrlCard);
-        col.addView(space(14));
-
-        // 4. Button Mapping List card
-        LinearLayout listCard = UiKit.card(this, 16);
-        TextView mTitle = UiKit.sectionLabel(this, "ລາຍການປຸ່ມທີ່ຕັ້ງຄ່າໄວ້");
-        mTitle.setPadding(0, 0, 0, UiTheme.dp(this, 8));
-        listCard.addView(mTitle);
-
-        gpMappingsContainer = new LinearLayout(this);
-        gpMappingsContainer.setOrientation(LinearLayout.VERTICAL);
-        listCard.addView(gpMappingsContainer);
-        refreshGamepadMappingsList();
-        col.addView(listCard);
-
-        GamepadEngine.setTesterListener((btn, lx, ly, rx, ry) -> runOnUiThread(() -> {
-            if (gpTesterText != null) {
-                gpTesterText.setText(String.format(java.util.Locale.US,
-                        "ປຸ່ມ: %s  •  LS: (%.2f, %.2f)  •  RS: (%.2f, %.2f)", btn, lx, ly, rx, ry));
-            }
-        }));
-
-        return col;
-    }
-
-    private void refreshGamepadMappingsList() {
-        if (gpMappingsContainer == null) return;
-        gpMappingsContainer.removeAllViews();
-        for (final GamepadConfig.ControlMapping m : GamepadConfig.getAll(this)) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
-
-            TextView badge = UiKit.pill(this, m.label,
-                    m.type != GamepadConfig.TYPE_TAP_HOLD ? UiTheme.GOLD_DIM : UiTheme.EMERALD_DIM,
-                    m.type != GamepadConfig.TYPE_TAP_HOLD ? UiTheme.GOLD : UiTheme.EMERALD_LIGHT);
-            badge.setMinWidth(UiTheme.dp(this, 56));
-            badge.setGravity(Gravity.CENTER);
-
-            LinearLayout infoCol = new LinearLayout(this);
-            infoCol.setOrientation(LinearLayout.VERTICAL);
-            infoCol.addView(UiKit.text(this, m.desc, 13f, UiTheme.TEXT_PRIMARY, true));
-            infoCol.addView(UiKit.text(this, String.format(java.util.Locale.US,
-                    "X: %.0f%%  Y: %.0f%%", m.xNorm * 100f, m.yNorm * 100f),
-                    11f, UiTheme.TEXT_MUTED, false));
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            ilp.leftMargin = UiTheme.dp(this, 10);
-
-            Switch sw = new Switch(this);
-            UiKit.styleSwitch(this, sw);
-            sw.setChecked(m.enabled);
-            sw.setOnCheckedChangeListener((b, checked) -> {
-                GamepadConfig.setMappingEnabled(this, m.id, checked);
-                if (GamepadOverlay.isShowing()) GamepadOverlay.show(this, true);
-            });
-
-            row.addView(badge);
-            row.addView(infoCol, ilp);
-            row.addView(sw);
-            gpMappingsContainer.addView(row);
-        }
-    }
-
-    private void updateGamepadUi() {
-        if (gpDeviceText == null) return;
-        String foundName = null;
-        try {
-            int[] ids = android.view.InputDevice.getDeviceIds();
-            for (int id : ids) {
-                android.view.InputDevice dev = android.view.InputDevice.getDevice(id);
-                if (dev == null || dev.isVirtual()) continue;
-                String dname = dev.getName();
-                if (dname != null && dname.startsWith("TOE3K")) continue;
-                int src = dev.getSources();
-                boolean hasJoy = (src & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK;
-                boolean hasPad = (src & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD;
-                if (hasJoy) {
-                    foundName = dname;
-                    break;
-                }
-                if (hasPad && foundName == null) {
-                    foundName = dname;
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        if (!ShizukuBridge.getActiveDeviceName().isEmpty()) {
-            gpDeviceText.setText("✓ ເຊື່ອມຕໍ່ແລ້ວ: " + ShizukuBridge.getActiveDeviceName());
-            gpDeviceText.setTextColor(UiTheme.EMERALD_LIGHT);
-        } else if (foundName != null) {
-            gpDeviceText.setText("✓ ເຊື່ອມຕໍ່ແລ້ວ: " + foundName);
-            gpDeviceText.setTextColor(UiTheme.EMERALD_LIGHT);
-        } else {
-            gpDeviceText.setText("○ ຍັງບໍ່ພົບຈອຍເກມ — ກະລຸນາເຊື່ອມຕໍ່ Bluetooth ຫຼື USB");
-            gpDeviceText.setTextColor(UiTheme.TEXT_SECONDARY);
-        }
-
-        boolean a11yOk = Toe3kGamepadService.isEnabledInSettings(this);
-        stylePill(gpA11yPill, a11yOk ? "ເປີດແລ້ວ ✓" : "ຕັ້ງຄ່າ",
-                a11yOk ? UiTheme.SUCCESS_DIM : UiTheme.AMBER_DIM,
-                a11yOk ? UiTheme.SUCCESS : UiTheme.AMBER);
-
-        boolean ovOk = GamepadOverlay.canDraw(this);
-        stylePill(gpOverlayPill, ovOk ? "ອະນຸຍາດແລ້ວ ✓" : "ອະນຸຍາດ",
-                ovOk ? UiTheme.SUCCESS_DIM : UiTheme.AMBER_DIM,
-                ovOk ? UiTheme.SUCCESS : UiTheme.AMBER);
-
-        boolean imeEn = Toe3kGamepadIme.isImeEnabled(this);
-        boolean imeSel = Toe3kGamepadIme.isImeSelected(this);
-        if (imeSel) {
-            stylePill(gpImePill, "ກຳລັງໃຊ້ ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
-        } else if (imeEn) {
-            stylePill(gpImePill, "ເລືອກ IME", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
-        } else {
-            stylePill(gpImePill, "ເປີດ IME", UiTheme.AMBER_DIM, UiTheme.AMBER);
-        }
-
-        if (!ShizukuBridge.isShizukuInstalled(this)) {
-            stylePill(gpShizukuPill, "ບໍ່ພົບແອັບ", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_MUTED);
-        } else if (!ShizukuBridge.isBinderAlive()) {
-            stylePill(gpShizukuPill, "ເປີດ Shizuku", UiTheme.AMBER_DIM, UiTheme.AMBER);
-        } else if (!ShizukuBridge.hasPermission()) {
-            stylePill(gpShizukuPill, "ຂໍອະນຸຍາດ", UiTheme.GOLD_DIM, UiTheme.GOLD);
-        } else if (ShizukuBridge.isStreaming() && ShizukuBridge.isTouchInjectorActive()) {
-            stylePill(gpShizukuPill, "MultiTouch ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
-        } else if (ShizukuBridge.isStreaming()) {
-            stylePill(gpShizukuPill, "Streaming ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
-        } else {
-            stylePill(gpShizukuPill, "ພ້ອມໃຊ້ ✓", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
-        }
-
-        if (gpGrabPill != null) {
-            if (ShizukuBridge.isExclusiveGrabbed() && ShizukuBridge.isVirtualSteerActive()) {
-                stylePill(gpGrabPill, "🔒 Hybrid ★", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
-            } else if (ShizukuBridge.isExclusiveGrabbed()) {
-                stylePill(gpGrabPill, "🔒 ລັອກແລ້ວ ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
-            } else if (!GamepadConfig.isHideFromGame(this)) {
-                stylePill(gpGrabPill, "ປິດໄວ້", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_MUTED);
-            } else if (!GamepadConfig.isMapperEnabled(this)) {
-                stylePill(gpGrabPill, "ພ້ອມເຊື່ອງ", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
-            } else if (!ShizukuBridge.getLastError().isEmpty()) {
-                stylePill(gpGrabPill, "ຕ້ອງການ Root", UiTheme.AMBER_DIM, UiTheme.AMBER);
-            } else {
-                stylePill(gpGrabPill, "ກຳລັງເຊື່ອມ...", UiTheme.GOLD_DIM, UiTheme.GOLD);
-            }
-        }
-
-        int sm = GamepadConfig.getSteerMode(this);
-        for (int i = 0; i < 3; i++) {
-            TextView p = gpSteerModePills[i];
-            if (p == null) continue;
-            if (i == sm) {
-                p.setBackground(UiKit.roundedRect(this, UiTheme.EMERALD_DIM, UiTheme.EMERALD, 1.5f, 999));
-                p.setTextColor(UiTheme.EMERALD_LIGHT);
-            } else {
-                p.setBackground(UiKit.roundedRect(this, UiTheme.SURFACE_ELEVATED, UiTheme.BORDER, 1f, 999));
-                p.setTextColor(UiTheme.TEXT_SECONDARY);
-            }
-        }
-        if (gpSteerModeHint != null) {
-            if (sm == GamepadConfig.STEER_MODE_NATIVE_HYBRID) {
-                gpSteerModeHint.setText("ສົ່ງພວງມາໄລ (LS) ເຂົ້າເກມໂດຍກົງແບບລື່ນ 900° + ປຸ່ມອື່ນທັງໝົດຜ່ານ TOE3K");
-            } else if (sm == GamepadConfig.STEER_MODE_WHEEL_360) {
-                gpSteerModeHint.setText("ລາກຂອບວົງມົນພວງມາໄລ 360° ເທິງໜ້າຈໍ (ຕັ້ງຄ່າພວງມາໄລໃນເກມເປັນ Steering Wheel)");
-            } else {
-                gpSteerModeHint.setText("ກົດປຸ່ມ ◀ ▶ ເທິງໜ້າຈໍແທນການລ້ຽວ (ຕັ້ງຄ່າພວງມາໄລໃນເກມເປັນ Buttons)");
-            }
-        }
-
-        ignoreGpSwitches = true;
-        if (gpMapperSwitch != null) gpMapperSwitch.setChecked(GamepadConfig.isMapperEnabled(this));
-        if (gpShizukuSwitch != null) gpShizukuSwitch.setChecked(GamepadConfig.isShizukuAnalogEnabled(this));
-        if (gpHideSwitch != null) gpHideSwitch.setChecked(GamepadConfig.isHideFromGame(this));
-        ignoreGpSwitches = false;
-    }
-
-    private void syncGamepadStream() {
-        if (GamepadConfig.isMapperEnabled(this)) {
-            ShizukuBridge.startTouchInjector(this);
-            if (GamepadConfig.isShizukuAnalogEnabled(this) || GamepadConfig.isHideFromGame(this)) {
-                ShizukuBridge.startAnalogStream(this);
-            } else {
-                ShizukuBridge.stopAnalogStream();
-            }
-        } else {
-            ShizukuBridge.stopAnalogStream();
-            ShizukuBridge.stopTouchInjector();
-            GamepadEngine.releaseAllInputs();
-        }
-    }
-
-    private void openAccessibilitySettings() {
-        try {
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-        } catch (Throwable t) {
-            Toast.makeText(this, "ໄປ Settings > Accessibility > TOE3K Gamepad", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private void openOverlaySettings() {
-        try {
-            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    android.net.Uri.parse("package:" + getPackageName())));
-        } catch (Throwable t) {
-            Toast.makeText(this, "ກະລຸນາເປີດ Display over other apps ໃຫ້ TOE3K", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private void openImeChooser() {
-        if (!Toe3kGamepadIme.isImeEnabled(this)) {
-            if (ShizukuBridge.hasPermission() || ShizukuBridge.isExclusiveGrabbed()) {
-                new Thread(() -> {
-                    boolean ok = ShizukuBridge.enableGamepadImePrivileged(this);
-                    runOnUiThread(() -> {
-                        updateGamepadUi();
-                        if (ok) {
-                            Toast.makeText(this, "ເປີດ TOE3K Gamepad IME ສຳເລັດ ✓ — ເລືອກໃຊ້ໄດ້ເລີຍ", Toast.LENGTH_SHORT).show();
-                            showImePickerSafe();
-                        } else {
-                            openSystemImeSettings();
-                        }
-                    });
-                }).start();
-                return;
-            }
-            openSystemImeSettings();
-            return;
-        }
-        showImePickerSafe();
-    }
-
-    private void openSystemImeSettings() {
-        try {
-            startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
-            Toast.makeText(this, "ເປີດສະວິດ TOE3K Gamepad IME ແລ້ວກັບມາເລືອກ", Toast.LENGTH_LONG).show();
-        } catch (Throwable ignored) {}
-    }
-
-    private void showImePickerSafe() {
-        try {
-            android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager)
-                    getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showInputMethodPicker();
-        } catch (Throwable ignored) {}
-    }
-
-    private void onShizukuRowClicked() {
-        if (!ShizukuBridge.isShizukuInstalled(this)) {
-            Toast.makeText(this, "ບໍ່ພົບແອັບ Shizuku ໃນເຄື່ອງ", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (!ShizukuBridge.isBinderAlive()) {
-            ShizukuBridge.openShizukuApp(this);
-            Toast.makeText(this, "ກະລຸນາກົດ Start ໃນແອັບ Shizuku ແລ້ວກັບມາ", Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (!ShizukuBridge.hasPermission()) {
-            ShizukuBridge.requestPermission(this);
-            handler.postDelayed(() -> {
-                ShizukuBridge.refreshPermissionStatus();
-                syncGamepadStream();
-                updateGamepadUi();
-            }, 1500);
-        } else {
-            syncGamepadStream();
-            updateGamepadUi();
-            Toast.makeText(this, "Shizuku ພ້ອມໃຊ້ງານແລ້ວ (UID " + ShizukuBridge.getServerUid() + ") ✓",
-                    Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (!ShizukuBridge.isStreaming()
-                && event.getRepeatCount() == 0
-                && GamepadEngine.mapKeyCode(event.getKeyCode()) != null) {
-            boolean down = event.getAction() == android.view.KeyEvent.ACTION_DOWN;
-            GamepadEngine.onDigitalInput(GamepadEngine.mapKeyCode(event.getKeyCode()), down, false);
-        }
-        return super.dispatchKeyEvent(event);
-    }
-
-    @Override
-    public boolean dispatchGenericMotionEvent(android.view.MotionEvent ev) {
-        if (!ShizukuBridge.isStreaming()
-                && (ev.getSource() & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK
-                && ev.getAction() == android.view.MotionEvent.ACTION_MOVE) {
-            float lx = ev.getAxisValue(android.view.MotionEvent.AXIS_X);
-            float ly = ev.getAxisValue(android.view.MotionEvent.AXIS_Y);
-            float rx = ev.getAxisValue(android.view.MotionEvent.AXIS_Z);
-            float ry = ev.getAxisValue(android.view.MotionEvent.AXIS_RZ);
-            GamepadEngine.onStickInput("STICK_LEFT", lx, ly);
-            GamepadEngine.onStickInput("STICK_RIGHT", rx, ry);
-        }
-        return super.dispatchGenericMotionEvent(ev);
-    }
-
-    // =========================================================================
-    // TAB 4: SETTINGS
+    // TAB 3: SETTINGS
     // =========================================================================
 
     private View buildSettingsPage() {
@@ -2644,7 +2105,6 @@ public class MainActivity extends Activity {
         if (adsCountPill != null) {
             adsCountPill.setText(Blocklist.count() + " ໂດເມນ");
         }
-        updateGamepadUi();
 
         // Top 5 blocked domains
         if (pro) {
@@ -2862,9 +2322,6 @@ public class MainActivity extends Activity {
         refreshDnsModePills();
         GitHubUpdater.cleanupStaleApk(this);
         refreshUpdateVersionCard();
-        updateGamepadUi();
-        refreshGamepadMappingsList();
-        syncGamepadStream();
         updateUi();
         GitHubUpdater.autoCheckIfDue(this, info -> {
             updateUi();
