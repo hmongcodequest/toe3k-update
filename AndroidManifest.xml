@@ -11,6 +11,9 @@
 
     <queries>
         <package android:name="com.WandaSoftware.TruckersofEurope3" />
+        <package android:name="com.gbox.android" />
+        <package android:name="com.gbox.android.arm64" />
+        <package android:name="com.gbox.android.arm32" />
     </queries>
 
     <application

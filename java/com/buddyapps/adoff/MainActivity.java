@@ -103,6 +103,9 @@ public class MainActivity extends Activity {
     private Switch autoShieldSwitch;
     private boolean ignoreAutoShield = false;
     private TextView gameStatusPill;
+    private TextView gboxStatusPill;
+    private Switch gboxSwitch;
+    private boolean ignoreGboxSwitch = false;
     private TextView privateDnsStatusPill;
     private final TextView[] dnsOptionPills = new TextView[5];
     private TextView dnsBenchResult;
@@ -1085,14 +1088,47 @@ public class MainActivity extends Activity {
 
     private View buildGameTargetCard() {
         LinearLayout card = UiKit.card(this, 16);
-        TextView label = UiKit.sectionLabel(this, "ແອັບເປົ້າໝາຍ");
+        TextView label = UiKit.sectionLabel(this, "ແອັບເປົ້າໝາຍ (ປົກກະຕິ & GBox)");
         label.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         card.addView(label);
 
         gameStatusPill = UiKit.pill(this, "ກຳລັງກວດ...", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
         card.addView(UiKit.settingRow(this, "Truckers of Europe 3", AdBlockVpnService.GAME, gameStatusPill));
 
-        Button openBtn = UiKit.actionButton(this, "▶  ເປີດເກມ", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT, UiTheme.BLUE);
+        gboxStatusPill = UiKit.pill(this, "ກຳລັງກວດ...", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        card.addView(UiKit.settingRow(this, "GBox (Virtual Space)", AdBlockVpnService.GBOX, gboxStatusPill));
+
+        LinearLayout gboxRow = new LinearLayout(this);
+        gboxRow.setOrientation(LinearLayout.HORIZONTAL);
+        gboxRow.setGravity(Gravity.CENTER_VERTICAL);
+        gboxRow.setPadding(0, UiTheme.dp(this, 8), 0, UiTheme.dp(this, 6));
+
+        LinearLayout gcol = new LinearLayout(this);
+        gcol.setOrientation(LinearLayout.VERTICAL);
+        gcol.addView(UiKit.text(this, "ຮອງຮັບເກມໃນ GBox", 14f, UiTheme.TEXT_PRIMARY, true));
+        gcol.addView(UiKit.text(this, "ບລັອກໂຄສະນາໃນ GBox (ສຳລັບ Huawei / ເຄື່ອງບໍ່ມີ GMS)",
+                11.5f, UiTheme.TEXT_SECONDARY, false));
+
+        gboxSwitch = new Switch(this);
+        UiKit.styleSwitch(this, gboxSwitch);
+        gboxSwitch.setChecked(AdBlockVpnService.isGboxEnabled(this));
+        gboxSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (ignoreGboxSwitch) return;
+            AdBlockVpnService.setGboxEnabled(this, checked);
+            if (AdBlockVpnService.active) {
+                stopBlocking();
+                handler.postDelayed(this::requestVpnAndStart, 650);
+                Toast.makeText(this, checked ? "ເປີດ GBox Mode — ກຳລັງເຊື່ອມຕໍ່ VPN ໃໝ່"
+                        : "ປິດ GBox Mode — ກຳລັງເຊື່ອມຕໍ່ VPN ໃໝ່", Toast.LENGTH_SHORT).show();
+            } else {
+                updateUi();
+            }
+        });
+        gboxRow.addView(gcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gboxRow.addView(gboxSwitch);
+        card.addView(gboxRow);
+
+        Button openBtn = UiKit.actionButton(this, "▶  ເປີດເກມ / GBox", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT, UiTheme.BLUE);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = UiTheme.dp(this, 10);
@@ -1663,17 +1699,19 @@ public class MainActivity extends Activity {
     }
 
     private void launchGame() {
+        String targetPkg = AdBlockVpnService.resolveLaunchPackage(this);
         try {
-            Intent i = getPackageManager().getLaunchIntentForPackage(AdBlockVpnService.GAME);
-            if (i == null) {
+            Intent i = getPackageManager().getLaunchIntentForPackage(targetPkg);
+            if (i == null && AdBlockVpnService.GAME.equals(targetPkg)) {
                 i = new Intent(Intent.ACTION_MAIN);
                 i.addCategory(Intent.CATEGORY_LAUNCHER);
                 i.setClassName(AdBlockVpnService.GAME, "com.wandasoftware.toe3.ToE3PlayerActivity");
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }
+            if (i == null) throw new IllegalStateException("No launch intent");
             startActivity(i);
         } catch (Throwable t) {
-            Toast.makeText(this, "ບໍ່ພົບເກມ Truckers of Europe 3 ໃນເຄື່ອງ", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "ບໍ່ພົບເກມ Truckers of Europe 3 ຫຼື GBox ໃນເຄື່ອງ", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1963,10 +2001,16 @@ public class MainActivity extends Activity {
             stylePill(pingPill, "Split-DNS VPN", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
         }
 
+        boolean gameInstalled = AdBlockVpnService.isPackageInstalled(this, AdBlockVpnService.GAME);
+        boolean gboxInstalled = AdBlockVpnService.isPackageInstalled(this, AdBlockVpnService.GBOX);
+        boolean gboxOn = AdBlockVpnService.isGboxEnabled(this);
+
+        String targetPkg = AdBlockVpnService.resolveLaunchPackage(this);
+        boolean usingGbox = AdBlockVpnService.GBOX.equals(targetPkg);
         if (pro && ProConfig.isAutoShield(this)) {
-            gameBtn.setText("▶  ເປີດເກມ (Auto-Shield ★)");
+            gameBtn.setText(usingGbox ? "▶  ເປີດ GBox (Auto-Shield ★)" : "▶  ເປີດເກມ (Auto-Shield ★)");
         } else {
-            gameBtn.setText("▶  ເປີດເກມ Truckers of Europe 3");
+            gameBtn.setText(usingGbox ? "▶  ເປີດ GBox" : "▶  ເປີດເກມ Truckers of Europe 3");
         }
 
         boolean strictPdns = AdBlockVpnService.isPrivateDnsStrict(this);
@@ -1987,14 +2031,24 @@ public class MainActivity extends Activity {
 
         if (pro) checkProExpiryAlert(lic);
 
-        boolean gameInstalled = false;
-        try {
-            gameInstalled = getPackageManager().getLaunchIntentForPackage(AdBlockVpnService.GAME) != null;
-        } catch (Throwable ignored) {}
         if (gameInstalled) {
             stylePill(gameStatusPill, "ພົບເກມ ✓", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
         } else {
             stylePill(gameStatusPill, "ບໍ່ພົບ", UiTheme.RED_DIM, UiTheme.RED);
+        }
+        if (gboxStatusPill != null) {
+            if (gboxInstalled) {
+                stylePill(gboxStatusPill, gboxOn ? "ພົບ GBox ✓" : "ປິດໄວ້",
+                        gboxOn ? UiTheme.EMERALD_DIM : UiTheme.SURFACE_ELEVATED,
+                        gboxOn ? UiTheme.EMERALD_LIGHT : UiTheme.TEXT_SECONDARY);
+            } else {
+                stylePill(gboxStatusPill, "ບໍ່ພົບ", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_MUTED);
+            }
+        }
+        if (gboxSwitch != null && gboxSwitch.isChecked() != gboxOn) {
+            ignoreGboxSwitch = true;
+            gboxSwitch.setChecked(gboxOn);
+            ignoreGboxSwitch = false;
         }
 
         blockedValue.setText(String.valueOf(AdBlockVpnService.blockedCount));

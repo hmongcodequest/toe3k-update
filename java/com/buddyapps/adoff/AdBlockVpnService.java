@@ -42,6 +42,12 @@ public class AdBlockVpnService extends VpnService {
     public static final String ACTION_STOP = "com.buddyapps.adoff.action.STOP";
     public static final String ACTION_REFRESH = "com.buddyapps.adoff.action.REFRESH";
     public static final String GAME = "com.WandaSoftware.TruckersofEurope3";
+    public static final String GBOX = "com.gbox.android";
+    private static final String[] GBOX_PACKAGES = {
+            "com.gbox.android",
+            "com.gbox.android.arm64",
+            "com.gbox.android.arm32"
+    };
 
     public static volatile boolean active = false;
     public static volatile long blockedCount = 0;
@@ -93,6 +99,42 @@ public class AdBlockVpnService extends VpnService {
             c.getApplicationContext().getSharedPreferences("toe3k_prefs", Context.MODE_PRIVATE)
                     .edit().putString("upstream_mode", mode).apply();
         } catch (Throwable ignored) {}
+    }
+
+    public static boolean isGboxEnabled(Context c) {
+        try {
+            return c.getApplicationContext().getSharedPreferences("toe3k_prefs", Context.MODE_PRIVATE)
+                    .getBoolean("gbox_mode", true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    public static void setGboxEnabled(Context c, boolean enabled) {
+        try {
+            c.getApplicationContext().getSharedPreferences("toe3k_prefs", Context.MODE_PRIVATE)
+                    .edit().putBoolean("gbox_mode", enabled).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static boolean isPackageInstalled(Context c, String pkg) {
+        try {
+            c.getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static String resolveLaunchPackage(Context c) {
+        if (isPackageInstalled(c, GAME) && c.getPackageManager().getLaunchIntentForPackage(GAME) != null) {
+            return GAME;
+        }
+        if (isGboxEnabled(c) && isPackageInstalled(c, GBOX)
+                && c.getPackageManager().getLaunchIntentForPackage(GBOX) != null) {
+            return GBOX;
+        }
+        return GAME;
     }
 
     public static boolean isPrivateDnsStrict(Context c) {
@@ -250,12 +292,14 @@ public class AdBlockVpnService extends VpnService {
                     .setContentIntent(pi);
 
             try {
-                Intent gameIntent = getPackageManager().getLaunchIntentForPackage(GAME);
+                String targetPkg = resolveLaunchPackage(this);
+                Intent gameIntent = getPackageManager().getLaunchIntentForPackage(targetPkg);
                 if (gameIntent != null) {
                     gameIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     PendingIntent gamePi = PendingIntent.getActivity(this, 2, gameIntent,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                    b.addAction(new Notification.Action.Builder(null, "▶ ເປີດເກມ", gamePi).build());
+                    String actionLabel = GBOX.equals(targetPkg) ? "▶ ເປີດ GBox" : "▶ ເປີດເກມ";
+                    b.addAction(new Notification.Action.Builder(null, actionLabel, gamePi).build());
                 }
             } catch (Throwable ignored) {}
             b.addAction(new Notification.Action.Builder(null, "⏹ ປິດ VPN", stopPi).build());
@@ -277,10 +321,25 @@ public class AdBlockVpnService extends VpnService {
             b.addDnsServer(VPN_DNS);
             b.addRoute(VPN_DNS, 32);
             b.setMtu(1500);
-            try {
-                b.addAllowedApplication(GAME);
-            } catch (Throwable t) {
-                note("! ບໍ່ພົບເກມ: " + GAME);
+            int addedTargets = 0;
+            if (isPackageInstalled(this, GAME)) {
+                try {
+                    b.addAllowedApplication(GAME);
+                    addedTargets++;
+                } catch (Throwable ignored) {}
+            }
+            if (isGboxEnabled(this)) {
+                for (String gp : GBOX_PACKAGES) {
+                    if (isPackageInstalled(this, gp)) {
+                        try {
+                            b.addAllowedApplication(gp);
+                            addedTargets++;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+            if (addedTargets == 0) {
+                note("! " + nowTime() + "|ບໍ່ພົບເກມ ຫຼື GBox: " + GAME);
                 return false;
             }
             try {

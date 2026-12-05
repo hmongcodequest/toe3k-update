@@ -314,8 +314,30 @@ public class Blocklist {
         return s.trim();
     }
 
+    private static final String[] GMS_PROTECTED_DOMAINS = new String[] {
+        "accounts.google.com",
+        "play.googleapis.com",
+        "android.clients.google.com",
+        "mtalk.google.com",
+        "clients3.google.com",
+        "clients4.google.com",
+        "oauth2.googleapis.com",
+        "www.googleapis.com",
+        "firebaseinstallations.googleapis.com",
+        "gboxlab.com"
+    };
+
+    public static boolean isProtectedGms(String name) {
+        if (name == null || name.isEmpty()) return false;
+        for (String d : GMS_PROTECTED_DOMAINS) {
+            if (name.equals(d) || name.endsWith("." + d)) return true;
+        }
+        return false;
+    }
+
     public static boolean isWhitelisted(String name) {
         if (name == null || name.isEmpty()) return false;
+        if (isProtectedGms(name)) return true;
         for (String p : whitelistDomains) {
             if (matchesRule(name, p)) return true;
         }
