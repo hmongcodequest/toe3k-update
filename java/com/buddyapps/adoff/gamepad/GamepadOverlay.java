@@ -1,6 +1,7 @@
 package com.buddyapps.adoff.gamepad;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -99,7 +100,19 @@ public final class GamepadOverlay {
     }
 
     private static void buildToolbar(final Context c) {
-        toolbarView = new LinearLayout(c);
+        toolbarView = new LinearLayout(c) {
+            private int lastOrient = c.getResources().getConfiguration().orientation;
+            @Override
+            protected void onConfigurationChanged(Configuration newConfig) {
+                super.onConfigurationChanged(newConfig);
+                if (newConfig != null && newConfig.orientation != lastOrient && showing) {
+                    lastOrient = newConfig.orientation;
+                    postDelayed(() -> {
+                        if (showing) show(c, editMode);
+                    }, 120);
+                }
+            }
+        };
         toolbarView.setOrientation(LinearLayout.HORIZONTAL);
         toolbarView.setGravity(Gravity.CENTER_VERTICAL);
         toolbarView.setBackground(UiKit.roundedRect(c, Color.argb(230, 8, 18, 38),

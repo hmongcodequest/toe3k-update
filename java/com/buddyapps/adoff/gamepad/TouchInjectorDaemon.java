@@ -3,6 +3,7 @@ package com.buddyapps.adoff.gamepad;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.MotionEvent;
@@ -325,6 +326,8 @@ public final class TouchInjectorDaemon {
             c.y = st.y;
             c.pressure = 1.0f;
             c.size = 0.05f;
+            c.touchMajor = 14f;
+            c.touchMinor = 14f;
             coords[i] = c;
         }
         MotionEvent ev = MotionEvent.obtain(
@@ -337,11 +340,14 @@ public final class TouchInjectorDaemon {
             }
             Object ok = injectMethod.invoke(inputManagerObj, ev, INJECT_ASYNC);
             if (ok instanceof Boolean && !((Boolean) ok)) {
+                Log.w("TOE3K_INJ", "injectInputEvent returned false action=" + action);
                 System.out.println("INJECT_WARN returned_false action=" + action);
                 System.out.flush();
             }
         } catch (Throwable t) {
-            System.out.println("INJECT_ERR " + (t.getCause() != null ? t.getCause() : t));
+            String err = String.valueOf(t.getCause() != null ? t.getCause() : t);
+            Log.w("TOE3K_INJ", "injectInputEvent failed: " + err);
+            System.out.println("INJECT_ERR " + err);
             System.out.flush();
         } finally {
             ev.recycle();

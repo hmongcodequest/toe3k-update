@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@
 static volatile sig_atomic_t g_stop = 0;
 static int g_fd = -1;
 static int g_grabbed = 0;
+static int g_uinput_fd = -1;
 
 static void on_sig(int sig) {
     (void)sig;
@@ -24,6 +26,11 @@ static int test_bit(const unsigned char *bits, int bit) {
 }
 
 static int is_gamepad_fd(int fd, int *has_keys_out, int *has_abs_out) {
+    char name[256] = {0};
+    if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) >= 0) {
+        if (strncmp(name, "TOE3K", 5) == 0) return 0; // never grab our own virtual uinput pad
+    }
+
     unsigned char prop[8] = {0};
     unsigned char evbits[(EV_MAX + 7) / 8 + 1] = {0};
     unsigned char keybits[(KEY_MAX + 7) / 8 + 1] = {0};
@@ -94,7 +101,78 @@ static int find_gamepad(char *out_path, size_t out_len, char *out_name, size_t n
     return 0;
 }
 
+static int setup_uinput_steer(int src_fd) {
+    int ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (ufd < 0) return -1;
+
+    struct input_absinfo ax = {0}, ay = {0};
+    if (ioctl(src_fd, EVIOCGABS(ABS_X), &ax) < 0) {
+        ax.minimum = 0;
+        ax.maximum = 255;
+        ax.flat = 15;
+    }
+    if (ioctl(src_fd, EVIOCGABS(ABS_Y), &ay) < 0) {
+        ay.minimum = 0;
+        ay.maximum = 255;
+        ay.flat = 15;
+    }
+
+    if (ioctl(ufd, UI_SET_EVBIT, EV_SYN) < 0 ||
+        ioctl(ufd, UI_SET_EVBIT, EV_KEY) < 0 ||
+        ioctl(ufd, UI_SET_KEYBIT, BTN_SOUTH) < 0 ||
+        ioctl(ufd, UI_SET_EVBIT, EV_ABS) < 0 ||
+        ioctl(ufd, UI_SET_ABSBIT, ABS_X) < 0 ||
+        ioctl(ufd, UI_SET_ABSBIT, ABS_Y) < 0) {
+        close(ufd);
+        return -1;
+    }
+
+    struct uinput_user_dev uidev;
+    memset(&uidev, 0, sizeof(uidev));
+    snprintf(uidev.name, UINPUT_MAX_NAME_SIZE, "TOE3K Virtual SteerPad");
+    uidev.id.bustype = BUS_BLUETOOTH;
+    uidev.id.vendor = 0x18d1;
+    uidev.id.product = 0x4ee7;
+    uidev.id.version = 1;
+
+    uidev.absmin[ABS_X] = ax.minimum;
+    uidev.absmax[ABS_X] = ax.maximum;
+    uidev.absfuzz[ABS_X] = ax.fuzz;
+    uidev.absflat[ABS_X] = ax.flat;
+
+    uidev.absmin[ABS_Y] = ay.minimum;
+    uidev.absmax[ABS_Y] = ay.maximum;
+    uidev.absfuzz[ABS_Y] = ay.fuzz;
+    uidev.absflat[ABS_Y] = ay.flat;
+
+    if (write(ufd, &uidev, sizeof(uidev)) != (ssize_t)sizeof(uidev)) {
+        close(ufd);
+        return -1;
+    }
+    if (ioctl(ufd, UI_DEV_CREATE) < 0) {
+        close(ufd);
+        return -1;
+    }
+    return ufd;
+}
+
+static void emit_uinput_event(int ufd, unsigned short type, unsigned short code, int value) {
+    if (ufd < 0) return;
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    ssize_t unused = write(ufd, &ev, sizeof(ev));
+    (void)unused;
+}
+
 static void release_grab(void) {
+    if (g_uinput_fd >= 0) {
+        ioctl(g_uinput_fd, UI_DEV_DESTROY);
+        close(g_uinput_fd);
+        g_uinput_fd = -1;
+    }
     if (g_fd >= 0) {
         if (g_grabbed) {
             ioctl(g_fd, EVIOCGRAB, 0);
@@ -107,10 +185,12 @@ static void release_grab(void) {
 
 int main(int argc, char **argv) {
     int want_grab = 1;
+    int want_uinput = 0;
     int probe_only = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--nograb") == 0) want_grab = 0;
         else if (strcmp(argv[i], "--grab") == 0) want_grab = 1;
+        else if (strcmp(argv[i], "--uinput") == 0) want_uinput = 1;
         else if (strcmp(argv[i], "--probe") == 0) probe_only = 1;
     }
 
@@ -164,6 +244,17 @@ int main(int argc, char **argv) {
     } else {
         printf("GRABBED 0\n");
     }
+
+    if (want_uinput) {
+        g_uinput_fd = setup_uinput_steer(fd);
+        if (g_uinput_fd >= 0) {
+            printf("UINPUT 1\n");
+        } else {
+            printf("UINPUT 0 %d\n", errno);
+        }
+    } else {
+        printf("UINPUT 0\n");
+    }
     fflush(stdout);
 
     struct pollfd pfds[2];
@@ -173,6 +264,7 @@ int main(int argc, char **argv) {
     pfds[1].events = POLLIN | POLLHUP | POLLERR;
 
     struct input_event ev;
+    int uinput_dirty = 0;
     while (!g_stop) {
         int pr = poll(pfds, 2, 1000);
         if (pr < 0) {
@@ -185,7 +277,7 @@ int main(int argc, char **argv) {
         if (pfds[1].revents & POLLIN) {
             char buf[64];
             ssize_t nr = read(STDIN_FILENO, buf, sizeof(buf));
-            if (nr <= 0) break; // EOF -> parent exited
+            if (nr <= 0) break;
         }
         if (pfds[0].revents & (POLLERR | POLLHUP)) {
             break;
@@ -199,9 +291,17 @@ int main(int argc, char **argv) {
                     need_flush = 1;
                 } else if (ev.type == EV_ABS) {
                     printf("A %u %d\n", ev.code, ev.value);
+                    if (g_uinput_fd >= 0 && ev.code == ABS_X) {
+                        emit_uinput_event(g_uinput_fd, EV_ABS, ABS_X, ev.value);
+                        uinput_dirty = 1;
+                    }
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
                     printf("S\n");
                     need_flush = 1;
+                    if (g_uinput_fd >= 0 && uinput_dirty) {
+                        emit_uinput_event(g_uinput_fd, EV_SYN, SYN_REPORT, 0);
+                        uinput_dirty = 0;
+                    }
                 }
             }
             if (need_flush) fflush(stdout);

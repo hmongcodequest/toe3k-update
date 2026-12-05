@@ -125,6 +125,8 @@ public class MainActivity extends Activity {
     private Switch gpMapperSwitch;
     private Switch gpShizukuSwitch;
     private Switch gpHideSwitch;
+    private final TextView[] gpSteerModePills = new TextView[3];
+    private TextView gpSteerModeHint;
     private boolean ignoreGpSwitches = false;
     private LinearLayout gpMappingsContainer;
     private TextView updateStatusPill;
@@ -1154,6 +1156,37 @@ public class MainActivity extends Activity {
         hideRow.addView(gpHideSwitch);
         ctrlCard.addView(hideRow);
 
+        TextView smLabel = UiKit.text(this, "ໂໝດພວງມາໄລ (Steering Mode)", 14f, UiTheme.TEXT_PRIMARY, true);
+        smLabel.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 4));
+        ctrlCard.addView(smLabel);
+        gpSteerModeHint = UiKit.text(this, "", 11.5f, UiTheme.TEXT_SECONDARY, false);
+        gpSteerModeHint.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        ctrlCard.addView(gpSteerModeHint);
+
+        LinearLayout smRow = new LinearLayout(this);
+        smRow.setOrientation(LinearLayout.HORIZONTAL);
+        smRow.setPadding(0, 0, 0, UiTheme.dp(this, 14));
+        String[] smNames = {"Hybrid ໃນເກມ ★", "ວົງມົນ 360° Touch", "ປຸ່ມ ◀ ▶"};
+        for (int i = 0; i < 3; i++) {
+            final int modeIdx = i;
+            TextView pill = UiKit.pill(this, smNames[i], UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(UiTheme.dp(this, 8), UiTheme.dp(this, 8), UiTheme.dp(this, 8), UiTheme.dp(this, 8));
+            pill.setOnClickListener(v -> {
+                GamepadConfig.setSteerMode(this, modeIdx);
+                GamepadEngine.releaseAllInputs();
+                ShizukuBridge.stopAnalogStream();
+                syncGamepadStream();
+                updateGamepadUi();
+                handler.postDelayed(this::updateGamepadUi, 500);
+            });
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) slp.leftMargin = UiTheme.dp(this, 6);
+            gpSteerModePills[i] = pill;
+            smRow.addView(pill, slp);
+        }
+        ctrlCard.addView(smRow);
+
         Button overlayBtn = UiKit.actionButton(this, "🎯  ເປີດໜ້າຈໍລອຍຈັດວາງປຸ່ມ (Overlay)",
                 UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT, UiTheme.EMERALD);
         overlayBtn.setOnClickListener(v -> {
@@ -1272,15 +1305,17 @@ public class MainActivity extends Activity {
             for (int id : ids) {
                 android.view.InputDevice dev = android.view.InputDevice.getDevice(id);
                 if (dev == null || dev.isVirtual()) continue;
+                String dname = dev.getName();
+                if (dname != null && dname.startsWith("TOE3K")) continue;
                 int src = dev.getSources();
                 boolean hasJoy = (src & android.view.InputDevice.SOURCE_JOYSTICK) == android.view.InputDevice.SOURCE_JOYSTICK;
                 boolean hasPad = (src & android.view.InputDevice.SOURCE_GAMEPAD) == android.view.InputDevice.SOURCE_GAMEPAD;
                 if (hasJoy) {
-                    foundName = dev.getName();
+                    foundName = dname;
                     break;
                 }
                 if (hasPad && foundName == null) {
-                    foundName = dev.getName();
+                    foundName = dname;
                 }
             }
         } catch (Throwable ignored) {}
@@ -1331,7 +1366,9 @@ public class MainActivity extends Activity {
         }
 
         if (gpGrabPill != null) {
-            if (ShizukuBridge.isExclusiveGrabbed()) {
+            if (ShizukuBridge.isExclusiveGrabbed() && ShizukuBridge.isVirtualSteerActive()) {
+                stylePill(gpGrabPill, "🔒 Hybrid ★", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
+            } else if (ShizukuBridge.isExclusiveGrabbed()) {
                 stylePill(gpGrabPill, "🔒 ລັອກແລ້ວ ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
             } else if (!GamepadConfig.isHideFromGame(this)) {
                 stylePill(gpGrabPill, "ປິດໄວ້", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_MUTED);
@@ -1341,6 +1378,28 @@ public class MainActivity extends Activity {
                 stylePill(gpGrabPill, "ຕ້ອງການ Root", UiTheme.AMBER_DIM, UiTheme.AMBER);
             } else {
                 stylePill(gpGrabPill, "ກຳລັງເຊື່ອມ...", UiTheme.GOLD_DIM, UiTheme.GOLD);
+            }
+        }
+
+        int sm = GamepadConfig.getSteerMode(this);
+        for (int i = 0; i < 3; i++) {
+            TextView p = gpSteerModePills[i];
+            if (p == null) continue;
+            if (i == sm) {
+                p.setBackground(UiKit.roundedRect(this, UiTheme.EMERALD_DIM, UiTheme.EMERALD, 1.5f, 999));
+                p.setTextColor(UiTheme.EMERALD_LIGHT);
+            } else {
+                p.setBackground(UiKit.roundedRect(this, UiTheme.SURFACE_ELEVATED, UiTheme.BORDER, 1f, 999));
+                p.setTextColor(UiTheme.TEXT_SECONDARY);
+            }
+        }
+        if (gpSteerModeHint != null) {
+            if (sm == GamepadConfig.STEER_MODE_NATIVE_HYBRID) {
+                gpSteerModeHint.setText("ສົ່ງພວງມາໄລ (LS) ເຂົ້າເກມໂດຍກົງແບບລື່ນ 900° + ປຸ່ມອື່ນທັງໝົດຜ່ານ TOE3K");
+            } else if (sm == GamepadConfig.STEER_MODE_WHEEL_360) {
+                gpSteerModeHint.setText("ລາກຂອບວົງມົນພວງມາໄລ 360° ເທິງໜ້າຈໍ (ຕັ້ງຄ່າພວງມາໄລໃນເກມເປັນ Steering Wheel)");
+            } else {
+                gpSteerModeHint.setText("ກົດປຸ່ມ ◀ ▶ ເທິງໜ້າຈໍແທນການລ້ຽວ (ຕັ້ງຄ່າພວງມາໄລໃນເກມເປັນ Buttons)");
             }
         }
 

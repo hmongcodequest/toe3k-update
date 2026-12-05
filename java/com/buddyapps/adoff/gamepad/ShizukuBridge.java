@@ -45,6 +45,7 @@ public final class ShizukuBridge {
     private static volatile boolean permissionGranted = false;
     private static volatile boolean readingEvents = false;
     private static volatile boolean exclusiveGrabbed = false;
+    private static volatile boolean virtualSteerActive = false;
     private static volatile boolean touchInjectorReady = false;
     private static volatile String activeDevicePath = "";
     private static volatile String activeDeviceName = "";
@@ -160,6 +161,7 @@ public final class ShizukuBridge {
     public static int getServerVersion() { return serverVersion; }
     public static boolean isStreaming() { return readingEvents; }
     public static boolean isExclusiveGrabbed() { return readingEvents && exclusiveGrabbed; }
+    public static boolean isVirtualSteerActive() { return readingEvents && virtualSteerActive; }
     public static boolean isTouchInjectorActive() { return touchInjectorReady && touchStdin != null; }
     public static String getActiveDeviceName() { return activeDeviceName; }
     public static String getLastError() { return lastError; }
@@ -281,25 +283,39 @@ public final class ShizukuBridge {
         if (readingEvents) return;
         final Context app = context != null ? context.getApplicationContext() : null;
         final boolean wantGrab = app != null && GamepadConfig.isHideFromGame(app);
+        final boolean wantUinput = app != null
+                && GamepadConfig.getSteerMode(app) == GamepadConfig.STEER_MODE_NATIVE_HYBRID;
 
         readingEvents = true;
         exclusiveGrabbed = false;
+        virtualSteerActive = false;
         lastError = "";
 
         readerThread = new Thread(() -> {
+            boolean everConnected = false;
             try {
-                // 1. Try native evgrab binary with EVIOCGRAB via Shizuku Root (UID 0) or su
-                if (app != null && wantGrab) {
-                    File staged = stageEvgrabBinary(app);
-                    if (staged != null && runNativeEvgrab(staged.getAbsolutePath(), true)) {
-                        return;
+                while (readingEvents) {
+                    boolean ran = false;
+                    // 1. Try native evgrab binary with EVIOCGRAB (+ optional --uinput) via Shizuku UID 0 or su
+                    if (app != null && (wantGrab || wantUinput)) {
+                        File staged = stageEvgrabBinary(app);
+                        if (staged != null && runNativeEvgrab(staged.getAbsolutePath(), wantGrab, wantUinput)) {
+                            everConnected = true;
+                            ran = true;
+                        }
                     }
-                }
-                // 2. Fallback: Shizuku getevent stream (no exclusive grab if non-root)
-                if (hasPermission()) {
-                    runShizukuGetevent();
-                } else if (lastError.isEmpty()) {
-                    lastError = "ຕ້ອງການ Root (KernelSU) ຫຼື Shizuku";
+                    // 2. Fallback: Shizuku getevent stream (no exclusive grab / uinput)
+                    if (!ran && readingEvents && hasPermission()) {
+                        everConnected = true;
+                        runShizukuGetevent();
+                    } else if (!ran && !hasPermission() && lastError.isEmpty()) {
+                        lastError = "ຕ້ອງການ Root (KernelSU) ຫຼື Shizuku";
+                    }
+
+                    if (!readingEvents) break;
+                    // Reconnect automatically if controller slept/reconnected or Shizuku is ready
+                    if (!everConnected && !hasPermission()) break;
+                    try { Thread.sleep(2500L); } catch (InterruptedException ie) { break; }
                 }
             } catch (Throwable t) {
                 lastError = t.getMessage() == null ? "stream error" : t.getMessage();
@@ -326,12 +342,13 @@ public final class ShizukuBridge {
         }
     }
 
-    private static boolean runNativeEvgrab(String stagedPath, boolean grab) {
+    private static boolean runNativeEvgrab(String stagedPath, boolean grab, boolean uinput) {
         String tmpBin = "/data/local/tmp/toe3k_evgrab";
         String shellCmd = "pkill -9 -x toe3k_evgrab 2>/dev/null || killall -9 toe3k_evgrab 2>/dev/null || true; "
                 + "cp \"" + stagedPath + "\" " + tmpBin
                 + " && chmod 755 " + tmpBin
-                + " && exec " + tmpBin + (grab ? " --grab" : " --nograb");
+                + " && exec " + tmpBin + (grab ? " --grab" : " --nograb")
+                + (uinput ? " --uinput" : "");
 
         InputStream stdout = null;
         try {
@@ -385,6 +402,8 @@ public final class ShizukuBridge {
                 } else if (line.startsWith("GRABBED ")) {
                     gotHeader = true;
                     exclusiveGrabbed = line.startsWith("GRABBED 1");
+                } else if (line.startsWith("UINPUT ")) {
+                    virtualSteerActive = line.startsWith("UINPUT 1");
                 } else if ("NO_DEVICE".equals(line)) {
                     lastError = "ບໍ່ພົບອຸປະກອນ Gamepad";
                     return false;
@@ -480,6 +499,7 @@ public final class ShizukuBridge {
             if (!gotHeader) lastError = "ຕ້ອງການ Root (KernelSU)";
         } finally {
             exclusiveGrabbed = false;
+            virtualSteerActive = false;
             GamepadEngine.releaseAllInputs();
         }
         return gotHeader;
@@ -563,6 +583,7 @@ public final class ShizukuBridge {
     public static synchronized void stopAnalogStream() {
         readingEvents = false;
         exclusiveGrabbed = false;
+        virtualSteerActive = false;
         OutputStream os = activeKeepAliveOut;
         activeKeepAliveOut = null;
         if (os != null) {
@@ -609,11 +630,19 @@ public final class ShizukuBridge {
                     stdout = p.getInputStream();
                 }
                 if (stdout == null) return;
+                int warnCount = 0;
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(stdout))) {
                     String line;
                     while ((line = br.readLine()) != null) {
                         if (line.startsWith("INJECT_READY")) {
                             touchInjectorReady = true;
+                            warnCount = 0;
+                        } else if (line.startsWith("INJECT_WARN")) {
+                            warnCount++;
+                            if (warnCount >= 3) {
+                                touchInjectorReady = false;
+                                lastError = line;
+                            }
                         } else if (line.startsWith("INJECT_ERR")) {
                             touchInjectorReady = false;
                             lastError = line;
@@ -751,10 +780,10 @@ public final class ShizukuBridge {
             destroyProc(proc);
         }
         for (DeviceDescriptor d : list) {
-            if (!d.isTouchscreen && d.hasGamepadKeys && !d.path.isEmpty()) return d;
+            if (!d.isTouchscreen && !d.name.startsWith("TOE3K") && d.hasGamepadKeys && !d.path.isEmpty()) return d;
         }
         for (DeviceDescriptor d : list) {
-            if (!d.isTouchscreen && d.hasAbsXy && !d.path.isEmpty()) return d;
+            if (!d.isTouchscreen && !d.name.startsWith("TOE3K") && d.hasAbsXy && !d.path.isEmpty()) return d;
         }
         return null;
     }
