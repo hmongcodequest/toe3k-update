@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gamepad_a11y_desc">TOE3K Gamepad Mapper: ໃຊ້ສຳລັບສົ່ງການສຳຜັດໜ້າຈໍຕາມປຸ່ມຈອຍເກມໃນ Truckers of Europe 3</string>
+    <string name="gamepad_ime_label">TOE3K Gamepad IME</string>
+</resources>
