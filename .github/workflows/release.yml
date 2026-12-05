@@ -1,0 +1,102 @@
+name: Build & Release TOE3K APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Build-Tools & Platform 36
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build & Sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          SDK_DIR="$ANDROID_HOME"
+          BUILD_TOOLS="$SDK_DIR/build-tools/36.0.0"
+          SDK_JAR="$SDK_DIR/platforms/android-36/android.jar"
+
+          VCODE=$(sed -n 's/^versionCode=//p' app.properties | head -1)
+          VNAME=$(sed -n 's/^versionName=//p' app.properties | head -1)
+          MINSDK=$(sed -n 's/^minSdk=//p' app.properties | head -1)
+          VCODE=${VCODE:-1}
+          VNAME=${VNAME:-1.0}
+          MINSDK=${MINSDK:-26}
+          echo "VCODE=$VCODE" >> "$GITHUB_ENV"
+          echo "VNAME=$VNAME" >> "$GITHUB_ENV"
+
+          mkdir -p build/gen build/classes build/dex
+          "$BUILD_TOOLS/aapt2" compile --dir res -o build/res.zip
+          "$BUILD_TOOLS/aapt2" link -I "$SDK_JAR" --manifest AndroidManifest.xml \
+            --min-sdk-version "$MINSDK" --target-sdk-version 36 \
+            --version-code "$VCODE" --version-name "$VNAME" \
+            --java build/gen -o build/base.apk build/res.zip
+
+          javac --release 8 -classpath "$SDK_JAR" -Xlint:-options -encoding UTF-8 -nowarn \
+            -d build/classes $(find java build/gen -name '*.java')
+
+          "$BUILD_TOOLS/d8" --release --min-api "$MINSDK" --lib "$SDK_JAR" \
+            --output build/dex $(find build/classes -name '*.class')
+
+          python3 - build/base.apk build/dex/classes.dex build/aligned.apk <<'EOF'
+          import sys, zipfile
+          src, dex, dst = sys.argv[1:]
+          with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w") as zout:
+              entries = [(i, zin.read(i.filename)) for i in zin.infolist()]
+              entries.append((zipfile.ZipInfo("classes.dex"), open(dex, "rb").read()))
+              entries[-1][0].compress_type = zipfile.ZIP_DEFLATED
+              for info, data in entries:
+                  out = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                  out.compress_type = info.compress_type
+                  out.external_attr = info.external_attr
+                  if out.compress_type == zipfile.ZIP_STORED:
+                      start = zout.fp.tell() + 30 + len(out.filename.encode())
+                      out.extra = b"\0" * ((-start) % 4)
+                  zout.writestr(out, data)
+          EOF
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > build/release.jks
+            PASS="$KEYSTORE_PASS"
+          else
+            PASS="toe3kreleasepass"
+            keytool -genkeypair -keystore build/release.jks -alias apps -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$PASS" -dname "CN=TOE3K Kang"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign --ks build/release.jks --ks-key-alias apps \
+            --ks-pass "pass:$PASS" --out build/app.apk build/aligned.apk
+          cp build/app.apk "build/toe3k-v${VNAME}.apk"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/app.apk
+            build/toe3k-v*.apk
+          body: |
+            TOE3K v${{ env.VNAME }}
+            versionCode=${{ env.VCODE }}

@@ -1,0 +1,2027 @@
+package com.buddyapps.adoff;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.VpnService;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.buddyapps.adoff.ui.NavBarView;
+import com.buddyapps.adoff.ui.ShieldHeroView;
+import com.buddyapps.adoff.ui.UiKit;
+import com.buddyapps.adoff.ui.UiTheme;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+public class MainActivity extends Activity {
+
+    private static final int REQ_VPN = 1001;
+
+    private TextView headerSub;
+    private TextView headerProBadge;
+    private NavBarView navBar;
+    private ScrollView[] pages;
+
+    // Dashboard views
+    private LinearLayout heroCard;
+    private ShieldHeroView shieldView;
+    private TextView heroStatusTitle;
+    private TextView heroStatusBadge;
+    private Switch toggle;
+    private LinearLayout privateDnsCard;
+    private TextView privateDnsBody;
+    private TextView blockedValue;
+    private TextView totalValue;
+    private LinearLayout proMetricsRow;
+    private TextView lifetimeValue;
+    private TextView blockRateValue;
+    private TextView proCountdownBanner;
+    private LinearLayout updateBannerCard;
+    private TextView updateBannerTitle;
+    private LinearLayout proTeaserCard;
+    private TextView pingPill;
+    private TextView lastBlockedBanner;
+    private Button gameBtn;
+    private LinearLayout testResultBox;
+    private TextView testAdPill;
+    private TextView testNetPill;
+
+    // Ads tab views
+    private TextView adsCountPill;
+    private final Switch[] catSwitches = new Switch[3];
+    private boolean ignoreCatSwitches = false;
+    private LinearLayout topBlockedCard;
+    private LinearLayout topBlockedContainer;
+    private TextView topBlockedEmpty;
+    private TextView modeBlockPill;
+    private TextView modeAllowPill;
+    private boolean ruleModeWhitelist = false;
+    private EditText customInput;
+    private LinearLayout customListContainer;
+    private TextView customEmpty;
+    private LinearLayout logContainer;
+    private TextView logEmpty;
+
+    // Settings tab views
+    private TextView proSettingsBadge;
+    private TextView proSettingsDetail;
+    private Button proUnlockBtn;
+    private Switch autoShieldSwitch;
+    private boolean ignoreAutoShield = false;
+    private TextView gameStatusPill;
+    private TextView privateDnsStatusPill;
+    private final TextView[] dnsOptionPills = new TextView[4];
+    private TextView dnsBenchResult;
+    private TextView updateStatusPill;
+    private TextView updateRepoText;
+    private Button checkUpdateBtn;
+    private static final String[] DNS_MODES = {"auto", "cloudflare", "google", "adguard"};
+    private static final String[] DNS_LABELS = {
+            "Auto (ເຄືອຂ່າຍ + 1.1.1.1)",
+            "Cloudflare (1.1.1.1)",
+            "Google (8.8.8.8)",
+            "AdGuard DNS (94.140.14.14)"
+    };
+
+    private boolean ignoreToggle = false;
+    private boolean lastActiveState = false;
+    private boolean pendingGameLaunch = false;
+    private String lastLogSignature = "";
+    private String lastTopSignature = "";
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final Runnable refresher = new Runnable() {
+        public void run() {
+            updateUi();
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Blocklist.load(this);
+
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{UiTheme.BG_TOP, UiTheme.BG_BASE}));
+
+        final LinearLayout headerWrap = new LinearLayout(this);
+        headerWrap.setOrientation(LinearLayout.VERTICAL);
+        final int hPad = UiTheme.dp(this, 18);
+        headerWrap.setPadding(hPad, UiTheme.dp(this, 14), hPad, UiTheme.dp(this, 10));
+        headerWrap.addView(buildHeader());
+
+        FrameLayout contentFrame = new FrameLayout(this);
+        contentFrame.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        pages = new ScrollView[]{
+                wrapPage(buildDashboardPage()),
+                wrapPage(buildAdsPage()),
+                wrapPage(buildSettingsPage())
+        };
+        for (int i = 0; i < pages.length; i++) {
+            pages[i].setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            contentFrame.addView(pages[i]);
+        }
+
+        navBar = new NavBarView(
+                this,
+                new int[]{
+                        R.drawable.ic_nav_dashboard,
+                        R.drawable.ic_nav_ads,
+                        R.drawable.ic_nav_settings
+                },
+                new String[]{"Dashboard", "Ads", "Settings"}
+        );
+        navBar.setOnTabSelectedListener(this::switchTab);
+
+        final LinearLayout navWrap = new LinearLayout(this);
+        navWrap.setOrientation(LinearLayout.VERTICAL);
+        navWrap.setBackgroundColor(UiTheme.SURFACE);
+        navWrap.addView(UiKit.divider(this));
+        navWrap.addView(navBar);
+
+        shell.addView(headerWrap);
+        shell.addView(contentFrame);
+        shell.addView(navWrap);
+
+        shell.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            int bottom = insets.getSystemWindowInsetBottom();
+            int left = insets.getSystemWindowInsetLeft();
+            int right = insets.getSystemWindowInsetRight();
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                top = sys.top;
+                bottom = sys.bottom;
+                left = sys.left;
+                right = sys.right;
+            }
+            headerWrap.setPadding(hPad + left, top + UiTheme.dp(this, 12),
+                    hPad + right, UiTheme.dp(this, 10));
+            navWrap.setPadding(left, 0, right, bottom);
+            return insets;
+        });
+
+        setContentView(shell);
+        configureSystemBars();
+        switchTab(0);
+
+        if (getIntent() != null && getIntent().getBooleanExtra("request_vpn", false)) {
+            requestVpnAndStart();
+        }
+
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 44);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private ScrollView wrapPage(View child) {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(child);
+        return sv;
+    }
+
+    private void switchTab(int index) {
+        for (int i = 0; i < pages.length; i++) {
+            pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+        }
+        String[] titles = {
+                "Truckers of Europe 3 Kang • Dashboard",
+                "Truckers of Europe 3 Kang • Ads",
+                "Truckers of Europe 3 Kang • Settings"
+        };
+        if (headerSub != null) headerSub.setText(titles[index]);
+        updateUi();
+    }
+
+    private void configureSystemBars() {
+        try {
+            Window w = getWindow();
+            if (w == null) return;
+            w.setStatusBarColor(UiTheme.BG_TOP);
+            w.setNavigationBarColor(UiTheme.SURFACE);
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    c.setSystemBarsAppearance(0,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private View buildHeader() {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView logoBadge = new ImageView(this);
+        logoBadge.setImageResource(R.drawable.toe3k_logo);
+        int logoSize = UiTheme.dp(this, 42);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(logoSize, logoSize);
+        llp.rightMargin = UiTheme.dp(this, 10);
+        header.addView(logoBadge, llp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView appName = UiKit.text(this, "TOE3K", 23f, UiTheme.TEXT_PRIMARY, true);
+        titleRow.addView(appName);
+
+        headerProBadge = UiKit.pill(this, "v3.1", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.leftMargin = UiTheme.dp(this, 8);
+        headerProBadge.setOnClickListener(v -> showProSheet());
+        titleRow.addView(headerProBadge, vlp);
+
+        headerSub = UiKit.text(this, "Truckers of Europe 3 Kang • Dashboard",
+                12.5f, UiTheme.TEXT_SECONDARY, false);
+        headerSub.setPadding(0, UiTheme.dp(this, 3), 0, 0);
+        headerSub.setSingleLine(true);
+        headerSub.setEllipsize(TextUtils.TruncateAt.END);
+
+        titleCol.addView(titleRow);
+        titleCol.addView(headerSub);
+
+        TextView helpBtn = UiKit.pill(this, "? ວິທີໃຊ້", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY);
+        helpBtn.setOnClickListener(v -> showHelpSheet());
+
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(helpBtn);
+        return header;
+    }
+
+    // =========================================================================
+    // TAB 1: DASHBOARD
+    // =========================================================================
+
+    private View buildDashboardPage() {
+        LinearLayout col = pageContainer();
+        col.addView(buildHeroCard());
+        col.addView(buildPrivateDnsCard());
+        col.addView(space(14));
+        col.addView(buildStatsRow());
+        col.addView(buildProMetricsRow());
+        col.addView(buildProCountdownBanner());
+        col.addView(buildUpdateBannerCard());
+        col.addView(buildProTeaserCard());
+        col.addView(buildLastBlockedBanner());
+        col.addView(space(14));
+        col.addView(buildActionsCard());
+        return col;
+    }
+
+    private View buildHeroCard() {
+        heroCard = UiKit.card(this, 18);
+        heroCard.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        LinearLayout topChips = new LinearLayout(this);
+        topChips.setOrientation(LinearLayout.HORIZONTAL);
+        topChips.setGravity(Gravity.CENTER_VERTICAL);
+        topChips.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        heroStatusBadge = UiKit.pill(this, "○ ປິດຢູ່", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        pingPill = UiKit.pill(this, "Split-DNS VPN", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+
+        topChips.addView(heroStatusBadge);
+        topChips.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        topChips.addView(pingPill);
+        heroCard.addView(topChips);
+
+        shieldView = new ShieldHeroView(this);
+        shieldView.setLogoRes(R.drawable.toe3k_logo);
+        int shieldSize = UiTheme.dp(this, 146);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(shieldSize, shieldSize);
+        slp.topMargin = UiTheme.dp(this, 6);
+        slp.bottomMargin = UiTheme.dp(this, 4);
+        shieldView.setOnClickListener(v -> toggle.performClick());
+        heroCard.addView(shieldView, slp);
+
+        heroStatusTitle = UiKit.text(this, "ການບລັອກໂຄສະນາປິດຢູ່", 19f, UiTheme.TEXT_PRIMARY, true);
+        heroStatusTitle.setGravity(Gravity.CENTER);
+        heroCard.addView(heroStatusTitle);
+
+        TextView targetNote = UiKit.text(this, "ສະເພາະເກມ • ບໍ່ກະທົບຄວາມໄວແອັບອື່ນ",
+                12.5f, UiTheme.TEXT_SECONDARY, false);
+        targetNote.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 14));
+        heroCard.addView(targetNote);
+
+        LinearLayout switchRow = new LinearLayout(this);
+        switchRow.setOrientation(LinearLayout.HORIZONTAL);
+        switchRow.setGravity(Gravity.CENTER_VERTICAL);
+        switchRow.setBackground(UiKit.roundedRect(this, UiTheme.SURFACE_ELEVATED, UiTheme.BORDER, 1f, 16));
+        switchRow.setPadding(UiTheme.dp(this, 16), UiTheme.dp(this, 12), UiTheme.dp(this, 12), UiTheme.dp(this, 12));
+
+        TextView switchLabel = UiKit.text(this, "ເປີດການບລັອກໂຄສະນາ", 15.5f, UiTheme.TEXT_PRIMARY, true);
+        toggle = new Switch(this);
+        UiKit.styleSwitch(this, toggle);
+
+        switchRow.addView(switchLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        switchRow.addView(toggle);
+        switchRow.setOnClickListener(v -> toggle.performClick());
+
+        heroCard.addView(switchRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        toggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (ignoreToggle) return;
+            if (isChecked) requestVpnAndStart();
+            else stopBlocking();
+        });
+
+        applyHeroTheme(false);
+        return heroCard;
+    }
+
+    private View buildPrivateDnsCard() {
+        privateDnsCard = UiKit.card(this, 16);
+        privateDnsCard.setBackground(UiKit.roundedRect(this, UiTheme.AMBER_DIM, UiTheme.AMBER, 1f, 18));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiTheme.dp(this, 14);
+        privateDnsCard.setLayoutParams(lp);
+
+        privateDnsCard.addView(UiKit.text(this, "⚠ ພົບ Private DNS ຂັດຂວາງອອນລາຍ", 15f, UiTheme.AMBER, true));
+
+        privateDnsBody = UiKit.text(this, "", 13f, UiTheme.TEXT_PRIMARY, false);
+        privateDnsBody.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 12));
+        privateDnsBody.setLineSpacing(UiTheme.dp(this, 3), 1f);
+        privateDnsCard.addView(privateDnsBody);
+
+        Button settingsBtn = UiKit.actionButton(this, "ເປີດຕັ້ງຄ່າ Private DNS (ປິດ ຫຼື ອັດຕະໂນມັດ)",
+                UiTheme.AMBER, UiTheme.BG_BASE, 0);
+        settingsBtn.setOnClickListener(v -> openNetworkSettings());
+        privateDnsCard.addView(settingsBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        privateDnsCard.setVisibility(View.GONE);
+        return privateDnsCard;
+    }
+
+    private View buildStatsRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        blockedValue = new TextView(this);
+        blockedValue.setText("0");
+        LinearLayout leftTile = UiKit.metricTile(this, "ບລັອກຮອບນີ້", blockedValue, UiTheme.EMERALD_LIGHT);
+
+        totalValue = new TextView(this);
+        totalValue.setText("0");
+        LinearLayout rightTile = UiKit.metricTile(this, "DNS ຮອບນີ້", totalValue, UiTheme.TEXT_PRIMARY);
+
+        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpLeft.rightMargin = UiTheme.dp(this, 6);
+        LinearLayout.LayoutParams lpRight = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpRight.leftMargin = UiTheme.dp(this, 6);
+
+        row.addView(leftTile, lpLeft);
+        row.addView(rightTile, lpRight);
+        return row;
+    }
+
+    private View buildProMetricsRow() {
+        proMetricsRow = new LinearLayout(this);
+        proMetricsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = UiTheme.dp(this, 10);
+        proMetricsRow.setLayoutParams(rowLp);
+
+        lifetimeValue = new TextView(this);
+        lifetimeValue.setText("0");
+        LinearLayout leftTile = UiKit.metricTile(this, "★ ບລັອກສະສົມ (PRO)", lifetimeValue, UiTheme.GOLD);
+
+        blockRateValue = new TextView(this);
+        blockRateValue.setText("0%");
+        LinearLayout rightTile = UiKit.metricTile(this, "★ ອັດຕາບລັອກ", blockRateValue, UiTheme.BLUE_LIGHT);
+
+        LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpLeft.rightMargin = UiTheme.dp(this, 6);
+        LinearLayout.LayoutParams lpRight = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpRight.leftMargin = UiTheme.dp(this, 6);
+
+        proMetricsRow.addView(leftTile, lpLeft);
+        proMetricsRow.addView(rightTile, lpRight);
+        return proMetricsRow;
+    }
+
+    private View buildProCountdownBanner() {
+        proCountdownBanner = UiKit.text(this, "", 12f, UiTheme.GOLD, true);
+        proCountdownBanner.setGravity(Gravity.CENTER);
+        proCountdownBanner.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 9),
+                UiTheme.dp(this, 12), UiTheme.dp(this, 9));
+        proCountdownBanner.setBackground(UiKit.roundedRect(this,
+                UiTheme.GOLD_DIM, UiTheme.adjustAlpha(UiTheme.GOLD, 0.35f), 1f, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiTheme.dp(this, 10);
+        proCountdownBanner.setLayoutParams(lp);
+        proCountdownBanner.setVisibility(View.GONE);
+        proCountdownBanner.setOnClickListener(v -> showProSheet());
+        return proCountdownBanner;
+    }
+
+    private View buildUpdateBannerCard() {
+        updateBannerCard = UiKit.card(this, 14);
+        updateBannerCard.setOrientation(LinearLayout.HORIZONTAL);
+        updateBannerCard.setGravity(Gravity.CENTER_VERTICAL);
+        updateBannerCard.setBackground(UiKit.rippleSurface(this, UiTheme.EMERALD_DIM,
+                UiTheme.adjustAlpha(UiTheme.EMERALD, 0.2f), UiTheme.EMERALD, 1f, 16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiTheme.dp(this, 10);
+        updateBannerCard.setLayoutParams(lp);
+        updateBannerCard.setVisibility(View.GONE);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        updateBannerTitle = UiKit.text(this, "⬆️ ມີເວີຊັນໃໝ່ໃນ GitHub!", 14f, UiTheme.EMERALD_LIGHT, true);
+        TextView sub = UiKit.text(this, "ແຕະເພື່ອດາວໂຫຼດ ແລະ ອັບເດດທັນທີ", 11.5f, UiTheme.TEXT_PRIMARY, false);
+        sub.setPadding(0, UiTheme.dp(this, 2), 0, 0);
+        textCol.addView(updateBannerTitle);
+        textCol.addView(sub);
+
+        TextView pill = UiKit.pill(this, "ອັບເດດ", UiTheme.EMERALD, UiTheme.BG_BASE);
+        updateBannerCard.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        updateBannerCard.addView(pill);
+        updateBannerCard.setOnClickListener(v -> {
+            if (GitHubUpdater.latestCached != null) {
+                showUpdateDialog(GitHubUpdater.latestCached);
+            }
+        });
+        return updateBannerCard;
+    }
+
+    private View buildProTeaserCard() {
+        proTeaserCard = UiKit.card(this, 14);
+        proTeaserCard.setOrientation(LinearLayout.HORIZONTAL);
+        proTeaserCard.setGravity(Gravity.CENTER_VERTICAL);
+        proTeaserCard.setBackground(UiKit.rippleSurface(this, UiTheme.GOLD_DIM,
+                UiTheme.adjustAlpha(UiTheme.GOLD, 0.2f), UiTheme.GOLD, 1f, 16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiTheme.dp(this, 10);
+        proTeaserCard.setLayoutParams(lp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(UiKit.text(this, "★ ເປີດໃຊ້ງານ TOE3K PRO ດ້ວຍ License Key", 14f, UiTheme.GOLD, true));
+        TextView sub = UiKit.text(this, "Auto-Shield, Whitelist, ສະຖິຕິສະສົມ, ວັດ Ping & ປຸ່ມລັດ",
+                11.5f, UiTheme.TEXT_PRIMARY, false);
+        sub.setPadding(0, UiTheme.dp(this, 2), 0, 0);
+        textCol.addView(sub);
+
+        TextView pill = UiKit.pill(this, "ໃສ່ Key", UiTheme.GOLD, UiTheme.BG_BASE);
+        proTeaserCard.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        proTeaserCard.addView(pill);
+        proTeaserCard.setOnClickListener(v -> showProSheet());
+        return proTeaserCard;
+    }
+
+    private View buildLastBlockedBanner() {
+        lastBlockedBanner = UiKit.text(this, "", 12.5f, UiTheme.EMERALD_LIGHT, false);
+        lastBlockedBanner.setBackground(UiKit.roundedRect(this, UiTheme.EMERALD_DIM, UiTheme.BORDER_ACTIVE, 1f, 12));
+        lastBlockedBanner.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 8), UiTheme.dp(this, 12), UiTheme.dp(this, 8));
+        lastBlockedBanner.setSingleLine(true);
+        lastBlockedBanner.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiTheme.dp(this, 10);
+        lastBlockedBanner.setLayoutParams(lp);
+        lastBlockedBanner.setVisibility(View.GONE);
+        return lastBlockedBanner;
+    }
+
+    private View buildActionsCard() {
+        LinearLayout card = UiKit.card(this, 16);
+
+        TextView label = UiKit.sectionLabel(this, "ການຄວບຄຸມດ່ວນ");
+        label.setPadding(0, 0, 0, UiTheme.dp(this, 12));
+        card.addView(label);
+
+        gameBtn = UiKit.actionButton(this, "▶  ເປີດເກມ Truckers of Europe 3",
+                UiTheme.BLUE, UiTheme.TEXT_PRIMARY, 0);
+        gameBtn.setOnClickListener(v -> onGameLaunchClicked());
+        card.addView(gameBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Button testBtn = UiKit.actionButton(this, "ທົດສອບການບລັອກ & ວັດ Ping",
+                UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = UiTheme.dp(this, 10);
+        card.addView(testBtn, tlp);
+
+        testResultBox = new LinearLayout(this);
+        testResultBox.setOrientation(LinearLayout.HORIZONTAL);
+        testResultBox.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = UiTheme.dp(this, 10);
+        testResultBox.setLayoutParams(rlp);
+        testResultBox.setVisibility(View.GONE);
+
+        testAdPill = UiKit.pill(this, "ໂຄສະນາ: -", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        testNetPill = UiKit.pill(this, "ອິນເຕີເນັດ: -", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p1.rightMargin = UiTheme.dp(this, 6);
+        testAdPill.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p2.leftMargin = UiTheme.dp(this, 6);
+        testNetPill.setGravity(Gravity.CENTER);
+
+        testResultBox.addView(testAdPill, p1);
+        testResultBox.addView(testNetPill, p2);
+        card.addView(testResultBox);
+
+        testBtn.setOnClickListener(v -> runTest(testBtn));
+        return card;
+    }
+
+    // =========================================================================
+    // TAB 2: ADS
+    // =========================================================================
+
+    private View buildAdsPage() {
+        LinearLayout col = pageContainer();
+        col.addView(buildAdsSummaryCard());
+        col.addView(space(14));
+        col.addView(buildCategoryCard());
+        col.addView(space(14));
+        col.addView(buildTopBlockedCard());
+        col.addView(space(14));
+        col.addView(buildCustomDomainsCard());
+        col.addView(space(14));
+        col.addView(buildLogCard());
+        return col;
+    }
+
+    private View buildAdsSummaryCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(UiKit.rippleSurface(this, UiTheme.SURFACE,
+                UiTheme.adjustAlpha(UiTheme.BLUE_LIGHT, 0.12f), UiTheme.BORDER, 1f, 18));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(UiKit.text(this, "ຖານຂໍ້ມູນໂດເມນໂຄສະນາ", 15.5f, UiTheme.TEXT_PRIMARY, true));
+        TextView sub = UiKit.text(this, "Supersonic, ironSource, Unity Ads, AdMob, AppLovin…",
+                12f, UiTheme.TEXT_SECONDARY, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(0, UiTheme.dp(this, 3), 0, 0);
+        textCol.addView(sub);
+
+        adsCountPill = UiKit.pill(this, Blocklist.count() + " ໂດເມນ",
+                UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+
+        card.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = UiTheme.dp(this, 10);
+        card.addView(adsCountPill, clp);
+
+        card.setOnClickListener(v -> showBlocklistSheet());
+        return card;
+    }
+
+    private View buildCategoryCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        top.addView(UiKit.sectionLabel(this, "ໝວດໝູ່ການບລັອກ (PRO)"),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(UiKit.pill(this, "PRO", UiTheme.GOLD_DIM, UiTheme.GOLD));
+        card.addView(top);
+
+        String[] names = {
+                "ໂຄສະນາວິດີໂອ (Rewarded/Video)",
+                "ແບນເນີ & Ad Exchanges",
+                "ຕົວຕິດຕາມ & Analytics"
+        };
+        String[] counts = {
+                Blocklist.VIDEO_DOMAINS.length + " ໂດເມນ",
+                Blocklist.BANNER_DOMAINS.length + " ໂດເມນ",
+                Blocklist.TRACKER_DOMAINS.length + " ໂດເມນ"
+        };
+
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            if (i > 0) card.addView(UiKit.divider(this));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, UiTheme.dp(this, 8), 0, UiTheme.dp(this, 8));
+
+            LinearLayout lcol = new LinearLayout(this);
+            lcol.setOrientation(LinearLayout.VERTICAL);
+            lcol.addView(UiKit.text(this, names[i], 13.5f, UiTheme.TEXT_PRIMARY, true));
+            lcol.addView(UiKit.text(this, counts[i], 11.5f, UiTheme.TEXT_SECONDARY, false));
+
+            Switch sw = new Switch(this);
+            UiKit.styleSwitch(this, sw);
+            catSwitches[i] = sw;
+
+            sw.setOnCheckedChangeListener((b, checked) -> {
+                if (ignoreCatSwitches) return;
+                if (!ProConfig.isPro(this)) {
+                    ignoreCatSwitches = true;
+                    sw.setChecked(!checked);
+                    ignoreCatSwitches = false;
+                    showProSheet();
+                    return;
+                }
+                ProConfig.setCategory(this, idx, checked);
+                refreshVpnRules();
+            });
+
+            row.addView(lcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(sw);
+            card.addView(row);
+        }
+        syncCategorySwitches();
+        return card;
+    }
+
+    private void syncCategorySwitches() {
+        ignoreCatSwitches = true;
+        catSwitches[0].setChecked(ProConfig.isCatVideo());
+        catSwitches[1].setChecked(ProConfig.isCatBanner());
+        catSwitches[2].setChecked(ProConfig.isCatTracker());
+        ignoreCatSwitches = false;
+    }
+
+    private View buildTopBlockedCard() {
+        topBlockedCard = UiKit.card(this, 16);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        top.addView(UiKit.sectionLabel(this, "ອັນດັບໂຄສະນາທີ່ບລັອກຫຼາຍສຸດ (PRO)"),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(UiKit.pill(this, "TOP 5", UiTheme.GOLD_DIM, UiTheme.GOLD));
+        topBlockedCard.addView(top);
+        topBlockedCard.addView(UiKit.divider(this));
+
+        topBlockedEmpty = UiKit.text(this, "ຍັງບໍ່ມີຂໍ້ມູນສະສົມ — ເປີດ VPN ແລະ ທົດສອບ ຫຼື ເຂົ້າເກມ.",
+                12f, UiTheme.TEXT_MUTED, false);
+        topBlockedEmpty.setPadding(0, UiTheme.dp(this, 10), 0, 0);
+        topBlockedCard.addView(topBlockedEmpty);
+
+        topBlockedContainer = new LinearLayout(this);
+        topBlockedContainer.setOrientation(LinearLayout.VERTICAL);
+        topBlockedContainer.setPadding(0, UiTheme.dp(this, 6), 0, 0);
+        topBlockedCard.addView(topBlockedContainer);
+        return topBlockedCard;
+    }
+
+    private View buildCustomDomainsCard() {
+        LinearLayout card = UiKit.card(this, 16);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, UiTheme.dp(this, 10));
+        top.addView(UiKit.sectionLabel(this, "ກົດຂັ້ນສູງ (WILDCARD & WHITELIST)"),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(UiKit.pill(this, "PRO", UiTheme.GOLD_DIM, UiTheme.GOLD));
+        card.addView(top);
+
+        // Mode switcher: Block vs Whitelist
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.bottomMargin = UiTheme.dp(this, 10);
+
+        modeBlockPill = UiKit.pill(this, "ບລັອກເອງ (Block)", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+        modeBlockPill.setGravity(Gravity.CENTER);
+        modeAllowPill = UiKit.pill(this, "ຍົກເວັ້ນ (Whitelist)", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        modeAllowPill.setGravity(Gravity.CENTER);
+
+        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p1.rightMargin = UiTheme.dp(this, 6);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p2.leftMargin = UiTheme.dp(this, 6);
+
+        modeBlockPill.setOnClickListener(v -> {
+            ruleModeWhitelist = false;
+            refreshRuleModePills();
+            refreshCustomDomains();
+        });
+        modeAllowPill.setOnClickListener(v -> {
+            if (!ProConfig.isPro(this)) {
+                showProSheet();
+                return;
+            }
+            ruleModeWhitelist = true;
+            refreshRuleModePills();
+            refreshCustomDomains();
+        });
+
+        modeRow.addView(modeBlockPill, p1);
+        modeRow.addView(modeAllowPill, p2);
+        card.addView(modeRow, mlp);
+
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        customInput = UiKit.inputField(this, "ຕົວຢ່າງ: *.ads.* ຫຼື ads.example.com");
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.rightMargin = UiTheme.dp(this, 8);
+        inputRow.addView(customInput, ilp);
+
+        Button addBtn = UiKit.actionButton(this, "+ ເພີ່ມ", UiTheme.EMERALD, UiTheme.BG_BASE, 0);
+        addBtn.setMinimumHeight(UiTheme.dp(this, 42));
+        addBtn.setOnClickListener(v -> {
+            String raw = customInput.getText() == null ? "" : customInput.getText().toString();
+            if ((raw.contains("*") || ruleModeWhitelist) && !ProConfig.isPro(this)) {
+                showProSheet();
+                return;
+            }
+            boolean ok = ruleModeWhitelist
+                    ? Blocklist.addWhitelistDomain(this, raw)
+                    : Blocklist.addCustomDomain(this, raw);
+            if (ok) {
+                customInput.setText("");
+                refreshCustomDomains();
+                refreshVpnRules();
+                updateUi();
+                Toast.makeText(this, ruleModeWhitelist ? "ເພີ່ມ Whitelist ແລ້ວ" : "ເພີ່ມໂດເມນບລັອກແລ້ວ",
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "ກະລຸນາໃສ່ໂດເມນທີ່ຖືກຕ້ອງ ຫຼື ມີຢູ່ແລ້ວ", Toast.LENGTH_SHORT).show();
+            }
+        });
+        inputRow.addView(addBtn);
+        card.addView(inputRow);
+
+        customEmpty = UiKit.text(this, "ຍັງບໍ່ມີລາຍການ — ກົດທີ່ລາຍການໃນບັນທຶກ DNS ດ້ານລຸ່ມເພື່ອເພີ່ມໄດ້.",
+                12f, UiTheme.TEXT_MUTED, false);
+        customEmpty.setPadding(0, UiTheme.dp(this, 12), 0, 0);
+        card.addView(customEmpty);
+
+        customListContainer = new LinearLayout(this);
+        customListContainer.setOrientation(LinearLayout.VERTICAL);
+        customListContainer.setPadding(0, UiTheme.dp(this, 8), 0, 0);
+        card.addView(customListContainer);
+
+        // Export / Import row (PRO)
+        LinearLayout ioRow = new LinearLayout(this);
+        ioRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams iolp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        iolp.topMargin = UiTheme.dp(this, 12);
+
+        Button exportBtn = UiKit.actionButton(this, "Export JSON", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
+        exportBtn.setMinimumHeight(UiTheme.dp(this, 40));
+        exportBtn.setTextSize(13f);
+        exportBtn.setOnClickListener(v -> exportRules());
+
+        Button importBtn = UiKit.actionButton(this, "Import JSON", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
+        importBtn.setMinimumHeight(UiTheme.dp(this, 40));
+        importBtn.setTextSize(13f);
+        importBtn.setOnClickListener(v -> showImportDialog());
+
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        b1.rightMargin = UiTheme.dp(this, 6);
+        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        b2.leftMargin = UiTheme.dp(this, 6);
+        ioRow.addView(exportBtn, b1);
+        ioRow.addView(importBtn, b2);
+        card.addView(ioRow, iolp);
+
+        refreshRuleModePills();
+        refreshCustomDomains();
+        return card;
+    }
+
+    private void refreshRuleModePills() {
+        if (ruleModeWhitelist) {
+            stylePill(modeBlockPill, "ບລັອກເອງ (Block)", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+            stylePill(modeAllowPill, "✓ ຍົກເວັ້ນ (Whitelist)", UiTheme.GOLD_DIM, UiTheme.GOLD);
+        } else {
+            stylePill(modeBlockPill, "✓ ບລັອກເອງ (Block)", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+            stylePill(modeAllowPill, "ຍົກເວັ້ນ (Whitelist)", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        }
+    }
+
+    private void refreshCustomDomains() {
+        List<String> list = ruleModeWhitelist
+                ? Blocklist.getWhitelistDomains(this)
+                : Blocklist.getCustomDomains(this);
+        customListContainer.removeAllViews();
+        if (list.isEmpty()) {
+            customEmpty.setVisibility(View.VISIBLE);
+        } else {
+            customEmpty.setVisibility(View.GONE);
+            for (final String domain : list) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
+
+                TextView name = UiKit.text(this, domain, 13.5f, UiTheme.TEXT_PRIMARY, false);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+
+                TextView del = UiKit.pill(this, "ລຶບ", UiTheme.RED_DIM, UiTheme.RED);
+                del.setOnClickListener(v -> {
+                    if (ruleModeWhitelist) Blocklist.removeWhitelistDomain(this, domain);
+                    else Blocklist.removeCustomDomain(this, domain);
+                    refreshCustomDomains();
+                    refreshVpnRules();
+                    updateUi();
+                });
+
+                row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(del);
+                customListContainer.addView(row);
+            }
+        }
+        if (adsCountPill != null) {
+            adsCountPill.setText(Blocklist.count() + " ໂດເມນ");
+        }
+    }
+
+    private View buildLogCard() {
+        LinearLayout card = UiKit.card(this, 16);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(0, 0, 0, UiTheme.dp(this, 10));
+
+        TextView label = UiKit.sectionLabel(this, "ກິດຈະກຳ DNS ລ່າສຸດ");
+        TextView clearBtn = UiKit.pill(this, "ລ້າງ", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        clearBtn.setOnClickListener(v -> {
+            AdBlockVpnService.clearRecent();
+            lastLogSignature = "";
+            updateUi();
+        });
+
+        top.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(clearBtn);
+        card.addView(top);
+        card.addView(UiKit.divider(this));
+
+        logEmpty = UiKit.text(this, "ຍັງບໍ່ມີການເຊື່ອມຕໍ່ DNS — ເປີດສະວິດແລ້ວກົດທົດສອບ ຫຼື ເຂົ້າເກມ.",
+                12.5f, UiTheme.TEXT_MUTED, false);
+        logEmpty.setPadding(0, UiTheme.dp(this, 12), 0, UiTheme.dp(this, 4));
+        card.addView(logEmpty);
+
+        logContainer = new LinearLayout(this);
+        logContainer.setOrientation(LinearLayout.VERTICAL);
+        logContainer.setPadding(0, UiTheme.dp(this, 8), 0, 0);
+        card.addView(logContainer);
+
+        return card;
+    }
+
+    // =========================================================================
+    // TAB 3: SETTINGS
+    // =========================================================================
+
+    private View buildSettingsPage() {
+        LinearLayout col = pageContainer();
+        col.addView(buildProSettingsCard());
+        col.addView(space(14));
+        col.addView(buildGameTargetCard());
+        col.addView(space(14));
+        col.addView(buildDnsSettingsCard());
+        col.addView(space(14));
+        col.addView(buildGithubUpdateCard());
+        col.addView(space(14));
+        col.addView(buildSystemSettingsCard());
+        return col;
+    }
+
+    private View buildProSettingsCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        card.setBackground(UiKit.gradientCard(this,
+                Color.parseColor("#18213B"), UiTheme.SURFACE, UiTheme.BORDER_ACTIVE, 20));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(UiKit.text(this, "TOE3K PRO", 17f, UiTheme.TEXT_PRIMARY, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        proSettingsBadge = UiKit.pill(this, "FREE", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        top.addView(proSettingsBadge);
+        card.addView(top);
+
+        TextView desc = UiKit.text(this,
+                "Quick Settings Tile, Auto-Shield, ກົດ Wildcard/Whitelist, ວັດ Ping DNS ແລະ ສະຖິຕິສະສົມ",
+                12f, UiTheme.TEXT_SECONDARY, false);
+        desc.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
+        card.addView(desc);
+
+        proSettingsDetail = UiKit.text(this, "", 12f, UiTheme.EMERALD_LIGHT, true);
+        proSettingsDetail.setPadding(0, 0, 0, UiTheme.dp(this, 10));
+        card.addView(proSettingsDetail);
+
+        proUnlockBtn = UiKit.actionButton(this, "🔑  ໃສ່ License Key ເພື່ອເປີດ PRO",
+                UiTheme.GOLD, UiTheme.BG_BASE, 0);
+        proUnlockBtn.setOnClickListener(v -> showProSheet());
+        card.addView(proUnlockBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View div = UiKit.divider(this);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiTheme.dp(this, 1)));
+        dlp.topMargin = UiTheme.dp(this, 14);
+        dlp.bottomMargin = UiTheme.dp(this, 6);
+        card.addView(div, dlp);
+
+        LinearLayout autoRow = new LinearLayout(this);
+        autoRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoRow.setGravity(Gravity.CENTER_VERTICAL);
+        autoRow.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
+
+        LinearLayout acol = new LinearLayout(this);
+        acol.setOrientation(LinearLayout.VERTICAL);
+        acol.addView(UiKit.text(this, "Auto-Shield ເມື່ອເປີດເກມ", 14f, UiTheme.TEXT_PRIMARY, true));
+        acol.addView(UiKit.text(this, "ກົດເປີດເກມແລ້ວເປີດ VPN ໃຫ້ອັດຕະໂນມັດ", 11.5f, UiTheme.TEXT_SECONDARY, false));
+
+        autoShieldSwitch = new Switch(this);
+        UiKit.styleSwitch(this, autoShieldSwitch);
+        autoShieldSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (ignoreAutoShield) return;
+            if (!ProConfig.isPro(this)) {
+                ignoreAutoShield = true;
+                autoShieldSwitch.setChecked(false);
+                ignoreAutoShield = false;
+                showProSheet();
+                return;
+            }
+            ProConfig.setAutoShield(this, checked);
+            updateUi();
+        });
+
+        autoRow.addView(acol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        autoRow.addView(autoShieldSwitch);
+        card.addView(autoRow);
+
+        TextView tileTip = UiKit.text(this,
+                "💡 ປຸ່ມລັດ: ລາກແຖບ Quick Settings ດ້ານເທິງລົງແລ້ວເພີ່ມໄອຄອນ \"TOE3K\" ເພື່ອເປີດ-ປິດໄດ້ທັນທີ.",
+                11.5f, UiTheme.EMERALD_LIGHT, false);
+        tileTip.setPadding(0, UiTheme.dp(this, 8), 0, 0);
+        card.addView(tileTip);
+
+        return card;
+    }
+
+    private View buildGameTargetCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        TextView label = UiKit.sectionLabel(this, "ແອັບເປົ້າໝາຍ");
+        label.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        card.addView(label);
+
+        gameStatusPill = UiKit.pill(this, "ກຳລັງກວດ...", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        card.addView(UiKit.settingRow(this, "Truckers of Europe 3", AdBlockVpnService.GAME, gameStatusPill));
+
+        Button openBtn = UiKit.actionButton(this, "▶  ເປີດເກມ", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT, UiTheme.BLUE);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = UiTheme.dp(this, 10);
+        openBtn.setOnClickListener(v -> onGameLaunchClicked());
+        card.addView(openBtn, blp);
+        return card;
+    }
+
+    private View buildDnsSettingsCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        TextView label = UiKit.sectionLabel(this, "ການຕັ້ງຄ່າ DNS & ເຄືອຂ່າຍ");
+        label.setPadding(0, 0, 0, UiTheme.dp(this, 10));
+        card.addView(label);
+
+        privateDnsStatusPill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        LinearLayout pdnsRow = UiKit.settingRow(this, "Private DNS ຂອງລະບົບ",
+                "ຕ້ອງເປັນ Off ຫຼື Automatic ເພື່ອບໍ່ໃຫ້ຂັດຂວາງ VPN", privateDnsStatusPill);
+        pdnsRow.setOnClickListener(v -> openNetworkSettings());
+        card.addView(pdnsRow);
+
+        Button netBtn = UiKit.actionButton(this, "ເປີດຕັ້ງຄ່າ Private DNS",
+                UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = UiTheme.dp(this, 6);
+        nlp.bottomMargin = UiTheme.dp(this, 14);
+        netBtn.setOnClickListener(v -> openNetworkSettings());
+        card.addView(netBtn, nlp);
+
+        card.addView(UiKit.divider(this));
+
+        TextView upLabel = UiKit.text(this, "Upstream DNS (ສຳລັບອອນລາຍ/Multiplayer)",
+                14f, UiTheme.TEXT_PRIMARY, true);
+        upLabel.setPadding(0, UiTheme.dp(this, 14), 0, UiTheme.dp(this, 8));
+        card.addView(upLabel);
+
+        for (int i = 0; i < DNS_MODES.length; i++) {
+            final int idx = i;
+            TextView opt = UiKit.pill(this, DNS_LABELS[i], UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+            opt.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 10), UiTheme.dp(this, 14), UiTheme.dp(this, 10));
+            LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            olp.topMargin = UiTheme.dp(this, 6);
+            opt.setOnClickListener(v -> {
+                AdBlockVpnService.setUpstreamMode(this, DNS_MODES[idx]);
+                refreshDnsModePills();
+                refreshVpnRules();
+                Toast.makeText(this, "ປ່ຽນ DNS ເປັນ " + DNS_LABELS[idx], Toast.LENGTH_SHORT).show();
+            });
+            dnsOptionPills[i] = opt;
+            card.addView(opt, olp);
+        }
+        refreshDnsModePills();
+
+        final Button benchBtn = UiKit.actionButton(this, "★  ວັດຄວາມໄວ DNS ທັງໝົດ (Ping ms)",
+                UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT, UiTheme.BLUE);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = UiTheme.dp(this, 12);
+        card.addView(benchBtn, blp);
+
+        dnsBenchResult = UiKit.text(this, "", 12.5f, UiTheme.TEXT_SECONDARY, false);
+        dnsBenchResult.setPadding(0, UiTheme.dp(this, 8), 0, 0);
+        dnsBenchResult.setVisibility(View.GONE);
+        card.addView(dnsBenchResult);
+
+        benchBtn.setOnClickListener(v -> runDnsBenchmark(benchBtn));
+        return card;
+    }
+
+    private void refreshDnsModePills() {
+        String current = AdBlockVpnService.getUpstreamMode(this);
+        for (int i = 0; i < DNS_MODES.length; i++) {
+            boolean selected = DNS_MODES[i].equals(current);
+            if (selected) {
+                stylePill(dnsOptionPills[i], "✓  " + DNS_LABELS[i], UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+            } else {
+                stylePill(dnsOptionPills[i], DNS_LABELS[i], UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+            }
+        }
+    }
+
+    private View buildGithubUpdateCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(UiKit.text(this, "ອັບເດດ Real-time (GitHub)", 15.5f, UiTheme.TEXT_PRIMARY, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        updateStatusPill = UiKit.pill(this, "v" + GitHubUpdater.getCurrentVersionName(this),
+                UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+        top.addView(updateStatusPill);
+        card.addView(top);
+
+        updateRepoText = UiKit.text(this, "", 12f, UiTheme.TEXT_SECONDARY, false);
+        updateRepoText.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 8));
+        card.addView(updateRepoText);
+        refreshGithubRepoText();
+
+        final EditText repoInput = UiKit.inputField(this, "GitHub Repo (ເຊັ່ນ username/toe3k)");
+        String curRepo = GitHubUpdater.getRepo(this);
+        if (!curRepo.isEmpty()) repoInput.setText(curRepo);
+        card.addView(repoInput);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = UiTheme.dp(this, 10);
+
+        Button saveRepoBtn = UiKit.actionButton(this, "💾 ບັນທຶກ Repo",
+                UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
+        checkUpdateBtn = UiKit.actionButton(this, "🔄 ກວດສອບອັບເດດ",
+                UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT, UiTheme.EMERALD);
+
+        LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpL.rightMargin = UiTheme.dp(this, 5);
+        LinearLayout.LayoutParams lpR = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpR.leftMargin = UiTheme.dp(this, 5);
+        btnRow.addView(saveRepoBtn, lpL);
+        btnRow.addView(checkUpdateBtn, lpR);
+        card.addView(btnRow, rlp);
+
+        LinearLayout autoRow = new LinearLayout(this);
+        autoRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoRow.setGravity(Gravity.CENTER_VERTICAL);
+        autoRow.setPadding(0, UiTheme.dp(this, 12), 0, UiTheme.dp(this, 2));
+        LinearLayout acol = new LinearLayout(this);
+        acol.setOrientation(LinearLayout.VERTICAL);
+        acol.addView(UiKit.text(this, "ເຊັກອັບເດດອັດຕະໂນມັດເມື່ອເປີດແອັບ", 13.5f, UiTheme.TEXT_PRIMARY, true));
+        acol.addView(UiKit.text(this, "ແຈ້ງເຕືອນທັນທີເມື່ອມີ Release ໃໝ່ເທິງ GitHub", 11f, UiTheme.TEXT_SECONDARY, false));
+        Switch autoCheckSwitch = new Switch(this);
+        UiKit.styleSwitch(this, autoCheckSwitch);
+        autoCheckSwitch.setChecked(GitHubUpdater.isAutoCheckEnabled(this));
+        autoCheckSwitch.setOnCheckedChangeListener((b, isChecked) -> GitHubUpdater.setAutoCheckEnabled(this, isChecked));
+        autoRow.addView(acol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        autoRow.addView(autoCheckSwitch);
+        card.addView(autoRow);
+
+        saveRepoBtn.setOnClickListener(v -> {
+            String raw = repoInput.getText() == null ? "" : repoInput.getText().toString();
+            if (!GitHubUpdater.setRepo(this, raw)) {
+                Toast.makeText(this, "ຮູບແບບ Repo ບໍ່ຖືກຕ້ອງ (ໃຊ້ username/repo)", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String norm = GitHubUpdater.getRepo(this);
+            repoInput.setText(norm);
+            refreshGithubRepoText();
+            updateUi();
+            Toast.makeText(this, norm.isEmpty() ? "ລ້າງຄ່າ Repo ແລ້ວ" : "ບັນທຶກ " + norm + " ແລ້ວ ✓",
+                    Toast.LENGTH_SHORT).show();
+        });
+
+        checkUpdateBtn.setOnClickListener(v -> triggerManualUpdateCheck());
+        return card;
+    }
+
+    private void refreshGithubRepoText() {
+        if (updateRepoText == null) return;
+        String repo = GitHubUpdater.getRepo(this);
+        String ver = GitHubUpdater.getCurrentVersionName(this) + " (build " + GitHubUpdater.getCurrentVersionCode(this) + ")";
+        if (repo.isEmpty()) {
+            updateRepoText.setText("ເວີຊັນປັດຈຸບັນ: v" + ver + "\nຍັງບໍ່ໄດ້ເຊື່ອມຕໍ່ GitHub Repo — ພິມ username/repo ລຸ່ມນີ້");
+        } else {
+            updateRepoText.setText("ເວີຊັນປັດຈຸບັນ: v" + ver + "\nRepo: github.com/" + repo);
+        }
+    }
+
+    private void triggerManualUpdateCheck() {
+        checkUpdateBtn.setEnabled(false);
+        checkUpdateBtn.setText("ກຳລັງເຊັກ...");
+        GitHubUpdater.checkLatest(this, info -> {
+            checkUpdateBtn.setEnabled(true);
+            checkUpdateBtn.setText("🔄 ກວດສອບອັບເດດ");
+            updateUi();
+            if (info.error != null) {
+                stylePill(updateStatusPill, "Error", UiTheme.AMBER_DIM, UiTheme.AMBER);
+                Toast.makeText(this, info.error, Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (info.updateAvailable) {
+                showUpdateDialog(info);
+            } else {
+                stylePill(updateStatusPill, "✓ ລ່າສຸດ", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
+                Toast.makeText(this, "ແອັບເປັນເວີຊັນລ່າສຸດແລ້ວ (v"
+                        + GitHubUpdater.getCurrentVersionName(this) + ")", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void showUpdateDialog(final GitHubUpdater.ReleaseInfo rel) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiTheme.dp(this, 20), UiTheme.dp(this, 12), UiTheme.dp(this, 20), UiTheme.dp(this, 8));
+
+        String sizeTxt = rel.apkSizeBytes > 0
+                ? String.format(java.util.Locale.US, " (%.1f MB)", rel.apkSizeBytes / (1024f * 1024f))
+                : "";
+        String infoMsg = "ເວີຊັນປັດຈຸບັນ: v" + GitHubUpdater.getCurrentVersionName(this) + "\n"
+                + "ເວີຊັນໃໝ່ໃນ GitHub: " + rel.tagName + sizeTxt
+                + (rel.notes != null && !rel.notes.trim().isEmpty() ? "\n\nລາຍລະອຽດ:\n" + rel.notes.trim() : "");
+        TextView msgTv = UiKit.text(this, infoMsg, 13f, UiTheme.TEXT_PRIMARY, false);
+        msgTv.setLineSpacing(UiTheme.dp(this, 3), 1f);
+        box.addView(msgTv);
+
+        final TextView progTv = UiKit.text(this, "", 13f, UiTheme.EMERALD_LIGHT, true);
+        progTv.setPadding(0, UiTheme.dp(this, 12), 0, 0);
+        progTv.setVisibility(View.GONE);
+        box.addView(progTv);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("⬆️ ພົບອັບເດດໃໝ່ " + rel.tagName)
+                .setView(box)
+                .setPositiveButton("ດາວໂຫຼດ & ຕິດຕັ້ງ", null)
+                .setNegativeButton("ພາຍຫຼັງ", null)
+                .create();
+
+        dlg.setOnShowListener(d -> {
+            final Button okBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+            okBtn.setOnClickListener(v -> {
+                okBtn.setEnabled(false);
+                okBtn.setText("ກຳລັງດາວໂຫຼດ...");
+                progTv.setVisibility(View.VISIBLE);
+                progTv.setText("⏳ ກຳລັງເຊື່ອມຕໍ່ GitHub...");
+                GitHubUpdater.downloadAndInstall(this, rel, new GitHubUpdater.DownloadCallback() {
+                    @Override
+                    public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                        if (percent >= 0) {
+                            progTv.setText("⬇ ກຳລັງດາວໂຫຼດ " + percent + "% ("
+                                    + String.format(java.util.Locale.US, "%.1f/%.1f MB",
+                                    downloadedBytes / 1048576f, totalBytes / 1048576f) + ")");
+                        } else {
+                            progTv.setText("⬇ ກຳລັງດາວໂຫຼດ "
+                                    + String.format(java.util.Locale.US, "%.1f MB", downloadedBytes / 1048576f));
+                        }
+                    }
+
+                    @Override
+                    public void onReadyToInstall() {
+                        progTv.setText("✓ ດາວໂຫຼດສຳເລັດ! ກຳລັງເປີດໜ້າຕິດຕັ້ງ...");
+                        dlg.dismiss();
+                    }
+
+                    @Override
+                    public void onPermissionNeeded() {
+                        okBtn.setEnabled(true);
+                        okBtn.setText("ດາວໂຫຼດ & ຕິດຕັ້ງ");
+                        progTv.setText("⚠ ກະລຸນາອະນຸຍາດ 'Install unknown apps' ໃຫ້ TOE3K ແລ້ວກົດອີກເທື່ອ");
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        okBtn.setEnabled(true);
+                        okBtn.setText("ລອງໃໝ່");
+                        progTv.setText("✗ " + error);
+                    }
+                });
+            });
+        });
+        dlg.show();
+    }
+
+    private View buildSystemSettingsCard() {
+        LinearLayout card = UiKit.card(this, 16);
+        TextView label = UiKit.sectionLabel(this, "ລະບົບ & ຂໍ້ມູນແອັບ");
+        label.setPadding(0, 0, 0, UiTheme.dp(this, 10));
+        card.addView(label);
+
+        Button resetStatsBtn = UiKit.actionButton(this, "ລ້າງສະຖິຕິ & ບັນທຶກ DNS",
+                UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.BORDER);
+        resetStatsBtn.setOnClickListener(v -> {
+            AdBlockVpnService.resetStats(this);
+            lastLogSignature = "";
+            lastTopSignature = "";
+            updateUi();
+            Toast.makeText(this, "ລ້າງສະຖິຕິທັງໝົດແລ້ວ", Toast.LENGTH_SHORT).show();
+        });
+        card.addView(resetStatsBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button clearCustomBtn = UiKit.actionButton(this, "ລ້າງກົດ Block/Whitelist ທີ່ເພີ່ມເອງ",
+                UiTheme.RED_DIM, UiTheme.RED, UiTheme.adjustAlpha(UiTheme.RED, 0.35f));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = UiTheme.dp(this, 10);
+        clearCustomBtn.setOnClickListener(v -> {
+            Blocklist.clearCustomDomains(this);
+            Blocklist.clearWhitelistDomains(this);
+            refreshCustomDomains();
+            refreshVpnRules();
+            updateUi();
+            Toast.makeText(this, "ລ້າງກົດທີ່ເພີ່ມເອງແລ້ວ", Toast.LENGTH_SHORT).show();
+        });
+        card.addView(clearCustomBtn, clp);
+
+        View div = UiKit.divider(this);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiTheme.dp(this, 1)));
+        dlp.topMargin = UiTheme.dp(this, 14);
+        dlp.bottomMargin = UiTheme.dp(this, 12);
+        card.addView(div, dlp);
+
+        ImageView banner = new ImageView(this);
+        banner.setImageResource(R.drawable.toe3k_banner);
+        banner.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        banner.setBackground(UiKit.roundedRect(this, UiTheme.BG_BASE, UiTheme.BORDER, 1f, 14));
+        banner.setClipToOutline(true);
+        LinearLayout.LayoutParams bnrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 160));
+        bnrLp.bottomMargin = UiTheme.dp(this, 10);
+        card.addView(banner, bnrLp);
+
+        TextView about = UiKit.text(this, "TOE3K (Truckers of Europe 3 Kang) • v3.2",
+                13.5f, UiTheme.TEXT_PRIMARY, true);
+        card.addView(about);
+        TextView credit = UiKit.text(this, "Split-DNS Ad Blocker ສ້າງສຳລັບ Kang",
+                12f, UiTheme.TEXT_SECONDARY, false);
+        credit.setPadding(0, UiTheme.dp(this, 3), 0, 0);
+        card.addView(credit);
+        return card;
+    }
+
+    // =========================================================================
+    // ACTIONS & PRO DIALOGS
+    // =========================================================================
+
+    private LinearLayout pageContainer() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int p = UiTheme.dp(this, 18);
+        col.setPadding(p, UiTheme.dp(this, 6), p, UiTheme.dp(this, 22));
+        return col;
+    }
+
+    private void refreshVpnRules() {
+        if (AdBlockVpnService.active) {
+            try {
+                Intent ref = new Intent(this, AdBlockVpnService.class);
+                ref.setAction(AdBlockVpnService.ACTION_REFRESH);
+                startService(ref);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void showProSheet() {
+        final LicenseManager.LicenseInfo info = LicenseManager.getLicenseInfo(this);
+        final String devCode = LicenseManager.getDeviceCode(this);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiTheme.dp(this, 20), UiTheme.dp(this, 14), UiTheme.dp(this, 20), UiTheme.dp(this, 8));
+
+        // Device Code card
+        LinearLayout devRow = new LinearLayout(this);
+        devRow.setOrientation(LinearLayout.HORIZONTAL);
+        devRow.setGravity(Gravity.CENTER_VERTICAL);
+        devRow.setBackground(UiKit.roundedRect(this, UiTheme.SURFACE_ELEVATED, UiTheme.BORDER, 1f, 12));
+        devRow.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 10), UiTheme.dp(this, 12), UiTheme.dp(this, 10));
+
+        LinearLayout dcol = new LinearLayout(this);
+        dcol.setOrientation(LinearLayout.VERTICAL);
+        dcol.addView(UiKit.text(this, "Device Code ຂອງເຄື່ອງນີ້", 11f, UiTheme.TEXT_SECONDARY, false));
+        dcol.addView(UiKit.text(this, devCode, 16f, UiTheme.EMERALD_LIGHT, true));
+
+        TextView copyBtn = UiKit.pill(this, "ສຳເນົາ", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+        copyBtn.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TOE3K Device Code", devCode));
+                Toast.makeText(this, "ສຳເນົາ " + devCode + " ແລ້ວ", Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {}
+        });
+        devRow.addView(dcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        devRow.addView(copyBtn);
+        box.addView(devRow);
+
+        final TextView activeStatusTv;
+        if (info.active) {
+            String activeText = "✓ ສະຖານະ: PRO ເປີດໃຊ້ງານຢູ່\n"
+                    + "• Key ID: #" + info.keyIdHex() + "\n"
+                    + "• ໝົດອາຍຸ: " + info.formattedExpiry() + "\n"
+                    + (info.isLifetime() ? "• ໄລຍະ: ຕະຫຼອດຊີບ" : "⏳ ນັບຖອຍຫຼັງ: " + info.formattedCountdown());
+            activeStatusTv = UiKit.text(this, activeText, 13f, UiTheme.TEXT_PRIMARY, false);
+            activeStatusTv.setLineSpacing(UiTheme.dp(this, 4), 1f);
+            activeStatusTv.setPadding(0, UiTheme.dp(this, 12), 0, UiTheme.dp(this, 10));
+            box.addView(activeStatusTv);
+        } else {
+            activeStatusTv = null;
+            if (info.clockTampered) {
+                TextView warn = UiKit.text(this,
+                        "⚠ ກວດພົບການປ່ຽນເວລາເຄື່ອງຍ້ອນຫຼັງ — ກະລຸນາຕັ້ງໂມງໂທລະສັບໃຫ້ຖືກຕ້ອງເພື່ອໃຊ້ PRO ຕໍ່.",
+                        12.5f, UiTheme.RED, true);
+                warn.setPadding(0, UiTheme.dp(this, 12), 0, UiTheme.dp(this, 6));
+                box.addView(warn);
+            } else if (info.lockoutSeconds > 0) {
+                TextView lockTv = UiKit.text(this,
+                        "🔒 ປ້ອນ Key ຜິດຫຼາຍຄັ້ງ — ກະລຸນາລໍຖ້າ " + info.lockoutSeconds + " ວິນາທີ.",
+                        12.5f, UiTheme.AMBER, true);
+                lockTv.setPadding(0, UiTheme.dp(this, 12), 0, UiTheme.dp(this, 6));
+                box.addView(lockTv);
+            } else {
+                TextView tip = UiKit.text(this,
+                        "ສົ່ງ Device Code ຂ້າງເທິງໃຫ້ Kang ເພື່ອຮັບ License Key (ລາຍວັນ / ລາຍເດືອນ / ລາຍປີ).",
+                        12f, UiTheme.TEXT_SECONDARY, false);
+                tip.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 8));
+                box.addView(tip);
+            }
+        }
+
+        final EditText keyInput = UiKit.inputField(this, "ວາງ License Key (TOE3K-...)");
+        keyInput.setSingleLine(false);
+        keyInput.setMinLines(3);
+        keyInput.setMaxLines(5);
+        keyInput.setTextSize(12.5f);
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        klp.topMargin = UiTheme.dp(this, 8);
+        box.addView(keyInput, klp);
+
+        final TextView errTv = UiKit.text(this, "", 12f, UiTheme.RED, true);
+        errTv.setPadding(0, UiTheme.dp(this, 8), 0, 0);
+        errTv.setVisibility(View.GONE);
+        box.addView(errTv);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(info.active ? "TOE3K PRO License ★" : "ເປີດໃຊ້ງານ TOE3K PRO ★")
+                .setView(box)
+                .setPositiveButton(info.active ? "ຕໍ່ອາຍຸ / ປ່ຽນ Key" : "ເປີດໃຊ້ງານ Key", null)
+                .setNegativeButton("ປິດ", null)
+                .create();
+
+        final Runnable dialogTicker = (activeStatusTv == null || info.isLifetime()) ? null : new Runnable() {
+            @Override
+            public void run() {
+                if (!dlg.isShowing()) return;
+                LicenseManager.LicenseInfo cur = LicenseManager.getLicenseInfo(MainActivity.this);
+                if (cur.active) {
+                    activeStatusTv.setText("✓ ສະຖານະ: PRO ເປີດໃຊ້ງານຢູ່\n"
+                            + "• Key ID: #" + cur.keyIdHex() + "\n"
+                            + "• ໝົດອາຍຸ: " + cur.formattedExpiry() + "\n"
+                            + "⏳ ນັບຖອຍຫຼັງ: " + cur.formattedCountdown());
+                } else {
+                    activeStatusTv.setText("✗ License Key ໝົດອາຍຸແລ້ວ");
+                }
+                handler.postDelayed(this, 1000);
+            }
+        };
+
+        dlg.setOnShowListener(d -> {
+            if (dialogTicker != null) handler.post(dialogTicker);
+            Button okBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+            okBtn.setOnClickListener(v -> {
+                String raw = keyInput.getText() == null ? "" : keyInput.getText().toString();
+                LicenseManager.ActivationResult res = LicenseManager.activate(this, raw);
+                if (res.status == LicenseManager.Status.OK) {
+                    dlg.dismiss();
+                    updateUi();
+                    Toast.makeText(this, "ເປີດໃຊ້ງານ TOE3K PRO ສຳເລັດ ★", Toast.LENGTH_LONG).show();
+                } else {
+                    errTv.setVisibility(View.VISIBLE);
+                    errTv.setText(formatActivationError(res));
+                    updateUi();
+                }
+            });
+        });
+        dlg.setOnDismissListener(d -> {
+            if (dialogTicker != null) handler.removeCallbacks(dialogTicker);
+        });
+        dlg.show();
+    }
+
+    private String formatActivationError(LicenseManager.ActivationResult res) {
+        switch (res.status) {
+            case LOCKED_OUT:
+                return "🔒 ປ້ອນຜິດຫຼາຍຄັ້ງ — ລໍຖ້າ " + res.lockoutSeconds + " ວິນາທີ";
+            case WRONG_DEVICE:
+                return "✗ Key ນີ້ອອກໃຫ້ເຄື່ອງອື່ນ (Device Code ບໍ່ກົງກັນ)";
+            case EXPIRED:
+                return "✗ License Key ນີ້ໝົດອາຍຸແລ້ວ";
+            case ALREADY_USED:
+                return "✗ Key ນີ້ໝົດອາຍຸໄປແລ້ວ ແລະ ບໍ່ສາມາດໃຊ້ຊ້ຳໄດ້";
+            case CLOCK_INVALID:
+                return "✗ ເວລາໃນເຄື່ອງບໍ່ຖືກຕ້ອງ — ກວດສອບວັນທີໂທລະສັບ";
+            case INVALID_SIGNATURE:
+                return "✗ ລາຍເຊັນ Key ບໍ່ຖືກຕ້ອງ (Key ປອມ ຫຼື ຕົກຕົວອັກສອນ)";
+            default:
+                return "✗ ຮູບແບບ Key ບໍ່ຖືກຕ້ອງ"
+                        + (res.lockoutSeconds > 0 ? " (ຖືກລັອກ " + res.lockoutSeconds + "s)" : "");
+        }
+    }
+
+    private void onGameLaunchClicked() {
+        if (ProConfig.isPro(this) && ProConfig.isAutoShield(this) && !AdBlockVpnService.active) {
+            pendingGameLaunch = true;
+            requestVpnAndStart();
+            return;
+        }
+        launchGame();
+    }
+
+    private void openNetworkSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
+        } catch (Throwable t) {
+            Toast.makeText(this, "ກະລຸນາໄປ Settings > Network > Private DNS", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void launchGame() {
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(AdBlockVpnService.GAME);
+            if (i == null) {
+                i = new Intent(Intent.ACTION_MAIN);
+                i.addCategory(Intent.CATEGORY_LAUNCHER);
+                i.setClassName(AdBlockVpnService.GAME, "com.wandasoftware.toe3.ToE3PlayerActivity");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "ບໍ່ພົບເກມ Truckers of Europe 3 ໃນເຄື່ອງ", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void exportRules() {
+        if (!ProConfig.isPro(this)) {
+            showProSheet();
+            return;
+        }
+        try {
+            String json = Blocklist.exportRulesJson(this);
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TOE3K Rules", json));
+            Toast.makeText(this, "ສຳເນົາ JSON ໄປທີ່ Clipboard ແລ້ວ", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "Export ບໍ່ສຳເລັດ", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showImportDialog() {
+        if (!ProConfig.isPro(this)) {
+            showProSheet();
+            return;
+        }
+        final EditText input = UiKit.inputField(this, "{\"block\":[...],\"allow\":[...]}");
+        input.setSingleLine(false);
+        input.setMinLines(4);
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (clip != null && clip.toString().trim().startsWith("{")) {
+                    input.setText(clip.toString().trim());
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        new AlertDialog.Builder(this)
+                .setTitle("Import ກົດ JSON")
+                .setView(input)
+                .setPositiveButton("Import", (d, w) -> {
+                    int n = Blocklist.importRulesJson(this, input.getText().toString());
+                    if (n >= 0) {
+                        refreshCustomDomains();
+                        refreshVpnRules();
+                        updateUi();
+                        Toast.makeText(this, "ນຳເຂົ້າ " + n + " ລາຍການແລ້ວ", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "ຮູບແບບ JSON ບໍ່ຖືກຕ້ອງ", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("ຍົກເລີກ", null)
+                .show();
+    }
+
+    private void runDnsBenchmark(final Button btn) {
+        if (!ProConfig.isPro(this)) {
+            showProSheet();
+            return;
+        }
+        btn.setEnabled(false);
+        btn.setText("ກຳລັງວັດ Ping DNS...");
+        dnsBenchResult.setVisibility(View.VISIBLE);
+        dnsBenchResult.setText("ກຳລັງທົດສອບ 1.1.1.1, 8.8.8.8, 94.140.14.14...");
+        new Thread(() -> {
+            final long cf = AdBlockVpnService.measureDnsPingMs("1.1.1.1");
+            final long gg = AdBlockVpnService.measureDnsPingMs("8.8.8.8");
+            final long ag = AdBlockVpnService.measureDnsPingMs("94.140.14.14");
+            runOnUiThread(() -> {
+                String msg = "Cloudflare (1.1.1.1): " + (cf > 0 ? cf + " ms" : "Timeout")
+                        + "\nGoogle (8.8.8.8): " + (gg > 0 ? gg + " ms" : "Timeout")
+                        + "\nAdGuard (94.140.14.14): " + (ag > 0 ? ag + " ms" : "Timeout");
+                dnsBenchResult.setText(msg);
+                btn.setText("★  ວັດຄວາມໄວ DNS ທັງໝົດ (Ping ms)");
+                btn.setEnabled(true);
+            });
+        }).start();
+    }
+
+    private void showHelpSheet() {
+        String body = "1. ເປີດສະວິດ \"ເປີດການບລັອກໂຄສະນາ\" ໃນໜ້າ Dashboard ແລ້ວກົດ OK ເມື່ອ Android ຂໍອະນຸຍາດ VPN.\n\n"
+                + "2. TOE3K (Truckers of Europe 3 Kang) ໃຊ້ລະບົບ Split-DNS VPN ດັກສະເພາະຄຳຂໍ DNS ຂອງເກມ Truckers of Europe 3 ເທົ່ານັ້ນ.\n\n"
+                + "3. ໃນໜ້າ Ads ສາມາດເປີດ-ປິດໝວດໂຄສະນາ, ເພີ່ມກົດ Wildcard/Whitelist ແລະ Export JSON ໄດ້.\n\n"
+                + "4. ໃນໜ້າ Settings ສາມາດປົດລັອກ TOE3K PRO, ເປີດ Auto-Shield ແລະ ວັດ Ping DNS ໄດ້.";
+        UiKit.showInfoSheet(this, "ວິທີໃຊ້ TOE3K", "Truckers of Europe 3 Kang • Split-DNS", body, "ເຂົ້າໃຈແລ້ວ");
+    }
+
+    private void showBlocklistSheet() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("TOE3K ບລັອກໂດເມນໂຄສະນາພື້ນຖານ ").append(Blocklist.builtInCount())
+                .append(" ລາຍການ + ເພີ່ມເອງ ").append(Blocklist.getCustomDomains(this).size())
+                .append(" ລາຍການ (Whitelist ").append(Blocklist.getWhitelistDomains(this).size()).append("):\n\n");
+        int limit = Math.min(Blocklist.DOMAINS.length, 45);
+        for (int i = 0; i < limit; i++) {
+            sb.append("• ").append(Blocklist.DOMAINS[i]).append('\n');
+        }
+        if (Blocklist.DOMAINS.length > limit) {
+            sb.append("... ແລະ ອີກ ").append(Blocklist.DOMAINS.length - limit).append(" ໂດເມນ");
+        }
+        UiKit.showInfoSheet(this, "ໂດເມນໂຄສະນາທີ່ບລັອກ",
+                Blocklist.count() + " ໂດເມນໃນຖານຂໍ້ມູນ", sb.toString(), "ປິດ");
+    }
+
+    private void applyHeroTheme(boolean active) {
+        if (active) {
+            heroCard.setBackground(UiKit.gradientCard(this,
+                    Color.parseColor("#092B48"), UiTheme.SURFACE, UiTheme.BORDER_ACTIVE, 22));
+            stylePill(heroStatusBadge, "● ກຳລັງປ້ອງກັນ", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+            heroStatusTitle.setText("ກຳລັງບລັອກໂຄສະນາ");
+        } else {
+            heroCard.setBackground(UiKit.gradientCard(this,
+                    Color.parseColor("#0F1D38"), UiTheme.SURFACE, UiTheme.BORDER, 22));
+            stylePill(heroStatusBadge, "○ ປິດຢູ່", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+            heroStatusTitle.setText("ການບລັອກໂຄສະນາປິດຢູ່");
+        }
+        shieldView.setActive(active);
+    }
+
+    private void requestVpnAndStart() {
+        try {
+            Intent prep = VpnService.prepare(this);
+            if (prep != null) {
+                startActivityForResult(prep, REQ_VPN);
+            } else {
+                doStart();
+            }
+        } catch (Throwable t) {
+            pendingGameLaunch = false;
+            setToggleSilently(false);
+        }
+    }
+
+    private void doStart() {
+        try {
+            Intent i = new Intent(this, AdBlockVpnService.class);
+            i.setAction(AdBlockVpnService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable t) {
+            pendingGameLaunch = false;
+            setToggleSilently(false);
+            return;
+        }
+        handler.postDelayed(() -> {
+            updateUi();
+            if (pendingGameLaunch) {
+                pendingGameLaunch = false;
+                launchGame();
+            }
+        }, 550);
+    }
+
+    private void stopBlocking() {
+        pendingGameLaunch = false;
+        try {
+            Intent i = new Intent(this, AdBlockVpnService.class);
+            i.setAction(AdBlockVpnService.ACTION_STOP);
+            startService(i);
+        } catch (Throwable ignored) {}
+        handler.postDelayed(this::updateUi, 350);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VPN) {
+            if (resultCode == RESULT_OK) doStart();
+            else {
+                pendingGameLaunch = false;
+                setToggleSilently(false);
+            }
+        }
+    }
+
+    private void runTest(final Button testBtn) {
+        testBtn.setEnabled(false);
+        testBtn.setText("ກຳລັງທົດສອບ...");
+        testResultBox.setVisibility(View.VISIBLE);
+        stylePill(testAdPill, "ໂຄສະນາ: ກຳລັງກວດ...", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        stylePill(testNetPill, "ອິນເຕີເນັດ: ກຳລັງກວດ...", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+
+        final String adHost = "x" + System.currentTimeMillis() + ".supersonicads.com";
+        new Thread(() -> {
+            final boolean adBlocked;
+            boolean blockedTemp;
+            try {
+                java.net.InetAddress.getByName(adHost);
+                blockedTemp = false;
+            } catch (Throwable e) {
+                blockedTemp = true;
+            }
+            adBlocked = blockedTemp;
+
+            final boolean netOnline;
+            boolean onlineTemp;
+            long t0 = System.nanoTime();
+            try {
+                java.net.InetAddress.getByName("www.google.com");
+                onlineTemp = true;
+            } catch (Throwable e) {
+                onlineTemp = false;
+            }
+            final long pingMs = Math.max(1L, (System.nanoTime() - t0) / 1_000_000L);
+            netOnline = onlineTemp;
+
+            runOnUiThread(() -> {
+                if (adBlocked) {
+                    stylePill(testAdPill, "ໂຄສະນາ: ຖືກບລັອກ ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
+                } else {
+                    stylePill(testAdPill, "ໂຄສະນາ: ຍັງຜ່ານ ✗", UiTheme.RED_DIM, UiTheme.RED);
+                }
+                if (netOnline) {
+                    stylePill(testNetPill, "ອອນລາຍ ✓ (" + pingMs + "ms)", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+                } else {
+                    stylePill(testNetPill, "ອິນເຕີເນັດ: ອອບລາຍ ✗", UiTheme.AMBER_DIM, UiTheme.AMBER);
+                }
+                testBtn.setText("ທົດສອບການບລັອກ & ວັດ Ping");
+                testBtn.setEnabled(true);
+                updateUi();
+            });
+        }).start();
+    }
+
+    private void stylePill(TextView pill, String text, int bg, int fg) {
+        pill.setText(text);
+        pill.setTextColor(fg);
+        pill.setBackground(UiKit.roundedRect(this, bg, UiTheme.adjustAlpha(fg, 0.28f), 1f, 999));
+    }
+
+    private void setToggleSilently(boolean value) {
+        ignoreToggle = true;
+        toggle.setChecked(value);
+        ignoreToggle = false;
+    }
+
+    private void updateUi() {
+        boolean on = AdBlockVpnService.active;
+        LicenseManager.LicenseInfo lic = LicenseManager.getLicenseInfo(this);
+        boolean pro = lic.active;
+
+        if (toggle.isChecked() != on) setToggleSilently(on);
+        if (on != lastActiveState) {
+            lastActiveState = on;
+            applyHeroTheme(on);
+        }
+
+        if (pro) {
+            stylePill(headerProBadge, "PRO ★", UiTheme.GOLD_DIM, UiTheme.GOLD);
+            stylePill(proSettingsBadge, lic.formattedShortCountdown(), UiTheme.GOLD_DIM, UiTheme.GOLD);
+            if (lic.isLifetime()) {
+                proSettingsDetail.setText("Key #" + lic.keyIdHex() + " • ຕະຫຼອດຊີບ (Lifetime)");
+                proCountdownBanner.setText("★ TOE3K PRO • ຕະຫຼອດຊີບ (Lifetime)");
+            } else {
+                proSettingsDetail.setText("Key #" + lic.keyIdHex() + " • ໝົດ: " + lic.formattedExpiry()
+                        + "\n⏳ ນັບຖອຍຫຼັງ: " + lic.formattedCountdown());
+                proCountdownBanner.setText("⏳ PRO ເຫຼືອ: " + lic.formattedCountdown() + " • ໝົດ " + lic.formattedExpiry());
+            }
+            proCountdownBanner.setVisibility(View.VISIBLE);
+            proUnlockBtn.setText("🔑  ຈັດການ / ຕໍ່ອາຍຸ License Key");
+            proUnlockBtn.setVisibility(View.VISIBLE);
+            proMetricsRow.setVisibility(View.VISIBLE);
+            proTeaserCard.setVisibility(View.GONE);
+            topBlockedCard.setVisibility(View.VISIBLE);
+            ignoreAutoShield = true;
+            autoShieldSwitch.setChecked(ProConfig.isAutoShield(this));
+            ignoreAutoShield = false;
+        } else {
+            stylePill(headerProBadge, "v" + GitHubUpdater.getCurrentVersionName(this),
+                    UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+            stylePill(proSettingsBadge, lic.clockTampered ? "CLOCK ⚠" : "FREE",
+                    lic.clockTampered ? UiTheme.RED_DIM : UiTheme.SURFACE_ELEVATED,
+                    lic.clockTampered ? UiTheme.RED : UiTheme.TEXT_SECONDARY);
+            proSettingsDetail.setText("Device Code: " + LicenseManager.getDeviceCode(this));
+            proCountdownBanner.setVisibility(View.GONE);
+            proUnlockBtn.setText("🔑  ໃສ່ License Key ເພື່ອເປີດ PRO");
+            proUnlockBtn.setVisibility(View.VISIBLE);
+            proMetricsRow.setVisibility(View.GONE);
+            proTeaserCard.setVisibility(View.VISIBLE);
+            topBlockedCard.setVisibility(View.GONE);
+            ignoreAutoShield = true;
+            autoShieldSwitch.setChecked(false);
+            ignoreAutoShield = false;
+        }
+
+        if (pro && on && AdBlockVpnService.lastPingMs > 0) {
+            stylePill(pingPill, "Ping " + AdBlockVpnService.lastPingMs + " ms", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+        } else {
+            stylePill(pingPill, "Split-DNS VPN", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+        }
+
+        if (pro && ProConfig.isAutoShield(this)) {
+            gameBtn.setText("▶  ເປີດເກມ (Auto-Shield ★)");
+        } else {
+            gameBtn.setText("▶  ເປີດເກມ Truckers of Europe 3");
+        }
+
+        boolean strictPdns = AdBlockVpnService.isPrivateDnsStrict(this);
+        if (strictPdns) {
+            String host = AdBlockVpnService.getPrivateDnsHost(this);
+            String hostLabel = host.isEmpty() ? "Private DNS" : host;
+            privateDnsBody.setText("ເຄື່ອງເປີດ Private DNS (" + hostLabel + ") ແບບບັງຄັບຢູ່ — "
+                    + "ເມື່ອເປີດ VPN ບລັອກໂຄສະນາ Android ຈະບລັອກ DNS ທັງໝົດ ເຮັດໃຫ້ເຂົ້າ Multiplayer ບໍ່ໄດ້. "
+                    + "ກະລຸນາປ່ຽນ Private DNS ເປັນ Off ຫຼື Automatic.");
+            privateDnsCard.setVisibility(View.VISIBLE);
+            stylePill(privateDnsStatusPill, "Strict ⚠", UiTheme.AMBER_DIM, UiTheme.AMBER);
+        } else {
+            privateDnsCard.setVisibility(View.GONE);
+            stylePill(privateDnsStatusPill, "ປົກກະຕິ ✓", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+        }
+
+        boolean gameInstalled = false;
+        try {
+            gameInstalled = getPackageManager().getLaunchIntentForPackage(AdBlockVpnService.GAME) != null;
+        } catch (Throwable ignored) {}
+        if (gameInstalled) {
+            stylePill(gameStatusPill, "ພົບເກມ ✓", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+        } else {
+            stylePill(gameStatusPill, "ບໍ່ພົບ", UiTheme.RED_DIM, UiTheme.RED);
+        }
+
+        blockedValue.setText(String.valueOf(AdBlockVpnService.blockedCount));
+        totalValue.setText(String.valueOf(AdBlockVpnService.totalCount));
+
+        long lifeBlk = Blocklist.getLifetimeBlocked(this);
+        long lifeTot = Blocklist.getLifetimeTotal(this);
+        lifetimeValue.setText(String.valueOf(lifeBlk));
+        int pct = lifeTot > 0 ? Math.round((lifeBlk * 100f) / lifeTot) : 0;
+        blockRateValue.setText(pct + "%");
+
+        GitHubUpdater.ReleaseInfo rel = GitHubUpdater.latestCached;
+        if (rel != null && rel.updateAvailable) {
+            updateBannerTitle.setText("⬆️ ມີເວີຊັນໃໝ່ " + rel.tagName + " ໃນ GitHub!");
+            updateBannerCard.setVisibility(View.VISIBLE);
+            if (updateStatusPill != null) {
+                stylePill(updateStatusPill, "ໃໝ່: " + rel.tagName, UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+            }
+        } else {
+            updateBannerCard.setVisibility(View.GONE);
+            if (updateStatusPill != null && rel != null && rel.error == null) {
+                stylePill(updateStatusPill, "✓ ລ່າສຸດ", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
+            }
+        }
+
+        String last = AdBlockVpnService.lastBlocked;
+        if (last != null && !last.isEmpty()) {
+            lastBlockedBanner.setText("ບລັອກລ່າສຸດ: " + last);
+            lastBlockedBanner.setVisibility(View.VISIBLE);
+        } else {
+            lastBlockedBanner.setVisibility(View.GONE);
+        }
+
+        if (adsCountPill != null) {
+            adsCountPill.setText(Blocklist.count() + " ໂດເມນ");
+        }
+
+        // Top 5 blocked domains
+        if (pro) {
+            List<Map.Entry<String, Integer>> tops = Blocklist.getTopBlocked(5);
+            StringBuilder tsig = new StringBuilder();
+            for (Map.Entry<String, Integer> e : tops) {
+                tsig.append(e.getKey()).append('=').append(e.getValue()).append(';');
+            }
+            String newTsig = tsig.toString();
+            if (!newTsig.equals(lastTopSignature)) {
+                lastTopSignature = newTsig;
+                topBlockedContainer.removeAllViews();
+                if (tops.isEmpty()) {
+                    topBlockedEmpty.setVisibility(View.VISIBLE);
+                } else {
+                    topBlockedEmpty.setVisibility(View.GONE);
+                    for (Map.Entry<String, Integer> e : tops) {
+                        LinearLayout row = new LinearLayout(this);
+                        row.setOrientation(LinearLayout.HORIZONTAL);
+                        row.setGravity(Gravity.CENTER_VERTICAL);
+                        row.setPadding(0, UiTheme.dp(this, 5), 0, UiTheme.dp(this, 5));
+
+                        TextView host = UiKit.text(this, e.getKey(), 13f, UiTheme.TEXT_PRIMARY, false);
+                        host.setSingleLine(true);
+                        host.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                        TextView cnt = UiKit.pill(this, e.getValue() + "×", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
+                        row.addView(host, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        row.addView(cnt);
+                        topBlockedContainer.addView(row);
+                    }
+                }
+            }
+        }
+
+        // Recent DNS activity log
+        List<String> snapshot = new ArrayList<String>();
+        synchronized (AdBlockVpnService.recent) {
+            snapshot.addAll(AdBlockVpnService.recent);
+        }
+
+        StringBuilder sig = new StringBuilder();
+        for (int i = snapshot.size() - 1; i >= 0; i--) {
+            sig.append(snapshot.get(i)).append('|');
+        }
+        String newSig = sig.toString();
+        if (!newSig.equals(lastLogSignature)) {
+            lastLogSignature = newSig;
+            logContainer.removeAllViews();
+            if (snapshot.isEmpty()) {
+                logEmpty.setVisibility(View.VISIBLE);
+            } else {
+                logEmpty.setVisibility(View.GONE);
+                for (int i = snapshot.size() - 1; i >= 0; i--) {
+                    final String entry = snapshot.get(i);
+                    LinearLayout row = UiKit.logRow(this, entry);
+                    if (entry.length() > 2 && (entry.startsWith("· ") || entry.startsWith("✓ "))) {
+                        final String domain = entry.substring(2);
+                        row.setOnClickListener(v -> promptRuleForDomain(domain));
+                    }
+                    logContainer.addView(row);
+                }
+            }
+        }
+    }
+
+    private void promptRuleForDomain(final String domain) {
+        new AlertDialog.Builder(this)
+                .setTitle("ຈັດການໂດເມນ")
+                .setMessage(domain)
+                .setPositiveButton("ບລັອກໂດເມນນີ້", (d, w) -> {
+                    if (Blocklist.addCustomDomain(this, domain)) {
+                        refreshCustomDomains();
+                        refreshVpnRules();
+                        updateUi();
+                        Toast.makeText(this, "ເພີ່ມ " + domain + " ແລ້ວ", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNeutralButton("Whitelist (ຍົກເວັ້ນ)", (d, w) -> {
+                    if (!ProConfig.isPro(this)) {
+                        showProSheet();
+                        return;
+                    }
+                    if (Blocklist.addWhitelistDomain(this, domain)) {
+                        refreshCustomDomains();
+                        refreshVpnRules();
+                        updateUi();
+                        Toast.makeText(this, "ເພີ່ມ Whitelist: " + domain, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("ຍົກເລີກ", null)
+                .show();
+    }
+
+    private View space(int dp) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, dp)));
+        return v;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Blocklist.load(this);
+        applyHeroTheme(AdBlockVpnService.active);
+        lastActiveState = AdBlockVpnService.active;
+        syncCategorySwitches();
+        refreshCustomDomains();
+        refreshDnsModePills();
+        refreshGithubRepoText();
+        updateUi();
+        GitHubUpdater.autoCheckIfDue(this, info -> updateUi());
+        handler.post(refresher);
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(refresher);
+        super.onPause();
+    }
+}
