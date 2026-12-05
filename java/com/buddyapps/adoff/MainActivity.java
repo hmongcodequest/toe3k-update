@@ -121,8 +121,10 @@ public class MainActivity extends Activity {
     private TextView gpOverlayPill;
     private TextView gpImePill;
     private TextView gpShizukuPill;
+    private TextView gpGrabPill;
     private Switch gpMapperSwitch;
     private Switch gpShizukuSwitch;
+    private Switch gpHideSwitch;
     private boolean ignoreGpSwitches = false;
     private LinearLayout gpMappingsContainer;
     private TextView updateStatusPill;
@@ -1075,6 +1077,15 @@ public class MainActivity extends Activity {
         rShi.setOnClickListener(v -> onShizukuRowClicked());
         permCard.addView(rShi);
 
+        gpGrabPill = UiKit.pill(this, "-", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_SECONDARY);
+        LinearLayout rGrab = UiKit.settingRow(this, "5. ເຊື່ອງຈອຍຈາກເກມ (Exclusive Grab)",
+                "ລັອກຈອຍໃຫ້ຜ່ານ TOE3K 100% ບໍ່ຕີກັບເກມ (ຕ້ອງການ Root)", gpGrabPill);
+        rGrab.setOnClickListener(v -> {
+            syncGamepadStream();
+            handler.postDelayed(this::updateGamepadUi, 600);
+        });
+        permCard.addView(rGrab);
+
         col.addView(permCard);
         col.addView(space(14));
 
@@ -1121,6 +1132,27 @@ public class MainActivity extends Activity {
         shiRow.addView(scol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         shiRow.addView(gpShizukuSwitch);
         ctrlCard.addView(shiRow);
+
+        LinearLayout hideRow = new LinearLayout(this);
+        hideRow.setOrientation(LinearLayout.HORIZONTAL);
+        hideRow.setGravity(Gravity.CENTER_VERTICAL);
+        hideRow.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 12));
+        LinearLayout hcol = new LinearLayout(this);
+        hcol.setOrientation(LinearLayout.VERTICAL);
+        hcol.addView(UiKit.text(this, "ເຊື່ອງຈອຍຈາກເກມ (ບໍ່ໃຫ້ຕີກັນ)", 14f, UiTheme.TEXT_PRIMARY, true));
+        hcol.addView(UiKit.text(this, "ລັອກ EVIOCGRAB ເພື່ອໃຫ້ເກມເບິ່ງບໍ່ເຫັນຈອຍເກມ", 11.5f, UiTheme.TEXT_SECONDARY, false));
+        gpHideSwitch = new Switch(this);
+        UiKit.styleSwitch(this, gpHideSwitch);
+        gpHideSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (ignoreGpSwitches) return;
+            GamepadConfig.setHideFromGame(this, checked);
+            ShizukuBridge.stopAnalogStream();
+            syncGamepadStream();
+            handler.postDelayed(this::updateGamepadUi, 400);
+        });
+        hideRow.addView(hcol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        hideRow.addView(gpHideSwitch);
+        ctrlCard.addView(hideRow);
 
         Button overlayBtn = UiKit.actionButton(this, "🎯  ເປີດໜ້າຈໍລອຍຈັດວາງປຸ່ມ (Overlay)",
                 UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT, UiTheme.EMERALD);
@@ -1293,16 +1325,31 @@ public class MainActivity extends Activity {
             stylePill(gpShizukuPill, "ພ້ອມໃຊ້ ✓", UiTheme.EMERALD_DIM, UiTheme.EMERALD_LIGHT);
         }
 
+        if (gpGrabPill != null) {
+            if (ShizukuBridge.isExclusiveGrabbed()) {
+                stylePill(gpGrabPill, "🔒 ລັອກແລ້ວ ✓", UiTheme.SUCCESS_DIM, UiTheme.SUCCESS);
+            } else if (!GamepadConfig.isHideFromGame(this)) {
+                stylePill(gpGrabPill, "ປິດໄວ້", UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_MUTED);
+            } else if (!GamepadConfig.isMapperEnabled(this)) {
+                stylePill(gpGrabPill, "ພ້ອມເຊື່ອງ", UiTheme.BLUE_DIM, UiTheme.BLUE_LIGHT);
+            } else if (!ShizukuBridge.getLastError().isEmpty()) {
+                stylePill(gpGrabPill, "ຕ້ອງການ Root", UiTheme.AMBER_DIM, UiTheme.AMBER);
+            } else {
+                stylePill(gpGrabPill, "ກຳລັງເຊື່ອມ...", UiTheme.GOLD_DIM, UiTheme.GOLD);
+            }
+        }
+
         ignoreGpSwitches = true;
         if (gpMapperSwitch != null) gpMapperSwitch.setChecked(GamepadConfig.isMapperEnabled(this));
         if (gpShizukuSwitch != null) gpShizukuSwitch.setChecked(GamepadConfig.isShizukuAnalogEnabled(this));
+        if (gpHideSwitch != null) gpHideSwitch.setChecked(GamepadConfig.isHideFromGame(this));
         ignoreGpSwitches = false;
     }
 
     private void syncGamepadStream() {
-        if (GamepadConfig.isMapperEnabled(this) && GamepadConfig.isShizukuAnalogEnabled(this)
-                && ShizukuBridge.hasPermission()) {
-            ShizukuBridge.startAnalogStream();
+        if (GamepadConfig.isMapperEnabled(this)
+                && (GamepadConfig.isShizukuAnalogEnabled(this) || GamepadConfig.isHideFromGame(this))) {
+            ShizukuBridge.startAnalogStream(this);
         } else {
             ShizukuBridge.stopAnalogStream();
         }

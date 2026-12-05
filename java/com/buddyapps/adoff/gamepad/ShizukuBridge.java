@@ -2,7 +2,6 @@ package com.buddyapps.adoff.gamepad;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -11,18 +10,22 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Dependency-free Shizuku Binder IPC client + real-time /dev/input gamepad event reader.
- * Reads full analog joystick axes (EV_ABS) and digital buttons (EV_KEY) via getevent under shell UID 2000.
+ * Dependency-free Shizuku Binder IPC client + Root/Shizuku Exclusive evdev grabber (EVIOCGRAB).
+ * When Root (or Shizuku UID 0) is available, locks /dev/input/eventX exclusively so games cannot
+ * see the physical controller while TOE3K reads all buttons and analog sticks at kernel speed.
  */
 public final class ShizukuBridge {
 
@@ -31,8 +34,6 @@ public final class ShizukuBridge {
     private static final String DESC_APP = "moe.shizuku.server.IShizukuApplication";
     private static final String DESC_PROC = "moe.shizuku.server.IRemoteProcess";
 
-    private static final int TX_GET_VERSION = IBinder.FIRST_CALL_TRANSACTION + 2;
-    private static final int TX_GET_UID = IBinder.FIRST_CALL_TRANSACTION + 3;
     private static final int TX_NEW_PROCESS = IBinder.FIRST_CALL_TRANSACTION + 7;
     private static final int TX_REQUEST_PERMISSION = IBinder.FIRST_CALL_TRANSACTION + 14;
     private static final int TX_CHECK_SELF_PERMISSION = IBinder.FIRST_CALL_TRANSACTION + 15;
@@ -43,16 +44,19 @@ public final class ShizukuBridge {
     private static volatile int serverUid = -1;
     private static volatile boolean permissionGranted = false;
     private static volatile boolean readingEvents = false;
+    private static volatile boolean exclusiveGrabbed = false;
     private static volatile String activeDevicePath = "";
     private static volatile String activeDeviceName = "";
     private static volatile String lastError = "";
     private static Thread readerThread;
     private static IBinder activeProcBinder;
+    private static Process activeSuProcess;
+    private static OutputStream activeKeepAliveOut;
 
     private static final Binder APP_CALLBACK = new Binder() {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-            if (code == IBinder.FIRST_CALL_TRANSACTION + 1) { // bindApplication
+            if (code == IBinder.FIRST_CALL_TRANSACTION + 1) {
                 data.enforceInterface(DESC_APP);
                 if (data.readInt() != 0) {
                     Bundle b = Bundle.CREATOR.createFromParcel(data);
@@ -62,9 +66,9 @@ public final class ShizukuBridge {
                 }
                 return true;
             }
-            if (code == IBinder.FIRST_CALL_TRANSACTION + 2) { // dispatchRequestPermissionResult
+            if (code == IBinder.FIRST_CALL_TRANSACTION + 2) {
                 data.enforceInterface(DESC_APP);
-                data.readInt(); // requestCode
+                data.readInt();
                 if (data.readInt() != 0) {
                     Bundle b = Bundle.CREATOR.createFromParcel(data);
                     permissionGranted = b.getBoolean("shizuku:request-permission-reply-allowed", false);
@@ -110,9 +114,7 @@ public final class ShizukuBridge {
             try { serverBinder.unlinkToDeath(DEATH, 0); } catch (Throwable ignored) {}
         }
         serverBinder = binder;
-        try {
-            binder.linkToDeath(DEATH, 0);
-        } catch (Throwable ignored) {}
+        try { binder.linkToDeath(DEATH, 0); } catch (Throwable ignored) {}
         attachApplication(binder, packageName);
     }
 
@@ -150,6 +152,7 @@ public final class ShizukuBridge {
     public static int getServerUid() { return serverUid; }
     public static int getServerVersion() { return serverVersion; }
     public static boolean isStreaming() { return readingEvents; }
+    public static boolean isExclusiveGrabbed() { return readingEvents && exclusiveGrabbed; }
     public static String getActiveDeviceName() { return activeDeviceName; }
     public static String getLastError() { return lastError; }
 
@@ -212,12 +215,12 @@ public final class ShizukuBridge {
         }
     }
 
-    private static ParcelFileDescriptor getProcInput(IBinder proc) throws RemoteException {
+    private static ParcelFileDescriptor getProcFd(IBinder proc, int txOffset) throws RemoteException {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESC_PROC);
-            proc.transact(IBinder.FIRST_CALL_TRANSACTION + 1, data, reply, 0);
+            proc.transact(IBinder.FIRST_CALL_TRANSACTION + txOffset, data, reply, 0);
             reply.readException();
             if (reply.readInt() != 0) {
                 return ParcelFileDescriptor.CREATOR.createFromParcel(reply);
@@ -266,123 +269,278 @@ public final class ShizukuBridge {
         final Map<String, AxisRange> axes = new HashMap<String, AxisRange>();
     }
 
-    public static synchronized void startAnalogStream() {
-        if (readingEvents || !hasPermission()) return;
+    public static synchronized void startAnalogStream(final Context context) {
+        if (readingEvents) return;
+        final Context app = context != null ? context.getApplicationContext() : null;
+        final boolean wantGrab = app != null && GamepadConfig.isHideFromGame(app);
+
         readingEvents = true;
+        exclusiveGrabbed = false;
         lastError = "";
+
         readerThread = new Thread(() -> {
             try {
-                DeviceDescriptor dev = findGamepadDevice();
-                if (dev == null) {
-                    lastError = "ບໍ່ພົບອຸປະກອນ Gamepad ໃນ /dev/input";
-                    readingEvents = false;
-                    return;
-                }
-                activeDevicePath = dev.path;
-                activeDeviceName = dev.name;
-
-                IBinder proc = spawnProcess(new String[]{"getevent", "-l", dev.path});
-                activeProcBinder = proc;
-                ParcelFileDescriptor pfd = getProcInput(proc);
-                if (pfd == null) {
-                    lastError = "ເປີດ getevent stream ບໍ່ສຳເລັດ";
-                    destroyProc(proc);
-                    readingEvents = false;
-                    return;
-                }
-
-                float lx = 0f, ly = 0f, rx = 0f, ry = 0f;
-                int hatX = 0, hatY = 0;
-                boolean l2Down = false, r2Down = false;
-                boolean dirtyLeft = false, dirtyRight = false;
-
-                Pattern linePat = Pattern.compile("^(EV_\\S+)\\s+(\\S+)\\s+(\\S+)$");
-                try (BufferedReader br = new BufferedReader(
-                        new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(pfd)))) {
-                    String line;
-                    while (readingEvents && (line = br.readLine()) != null) {
-                        Matcher m = linePat.matcher(line.trim());
-                        if (!m.matches()) continue;
-                        String type = m.group(1);
-                        String code = m.group(2);
-                        String valStr = m.group(3);
-
-                        if ("EV_KEY".equals(type)) {
-                            boolean down = "DOWN".equalsIgnoreCase(valStr);
-                            String mappedId = mapEvKey(code);
-                            if (mappedId != null) {
-                                GamepadEngine.onDigitalInput(mappedId, down, true);
-                            }
-                        } else if ("EV_ABS".equals(type)) {
-                            int val;
-                            try {
-                                val = (int) Long.parseLong(valStr, 16);
-                            } catch (Throwable ignored) {
-                                continue;
-                            }
-                            AxisRange r = dev.axes.get(code);
-                            if ("ABS_X".equals(code)) {
-                                lx = r != null ? r.normalize(val) : (val / 32767f);
-                                dirtyLeft = true;
-                            } else if ("ABS_Y".equals(code)) {
-                                ly = r != null ? r.normalize(val) : (val / 32767f);
-                                dirtyLeft = true;
-                            } else if ("ABS_Z".equals(code) || "ABS_RX".equals(code)) {
-                                rx = r != null ? r.normalize(val) : (val / 32767f);
-                                dirtyRight = true;
-                            } else if ("ABS_RZ".equals(code) || "ABS_RY".equals(code)) {
-                                ry = r != null ? r.normalize(val) : (val / 32767f);
-                                dirtyRight = true;
-                            } else if ("ABS_BRAKE".equals(code)) {
-                                float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
-                                boolean nowDown = t > 0.35f;
-                                if (nowDown != l2Down) {
-                                    l2Down = nowDown;
-                                    GamepadEngine.onDigitalInput("BTN_L2", nowDown, true);
-                                }
-                            } else if ("ABS_GAS".equals(code)) {
-                                float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
-                                boolean nowDown = t > 0.35f;
-                                if (nowDown != r2Down) {
-                                    r2Down = nowDown;
-                                    GamepadEngine.onDigitalInput("BTN_R2", nowDown, true);
-                                }
-                            } else if ("ABS_HAT0X".equals(code)) {
-                                if (hatX != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_LEFT", true, true);
-                                else if (hatX == -1 && val >= 0) GamepadEngine.onDigitalInput("DPAD_LEFT", false, true);
-                                if (hatX != 1 && val > 0) GamepadEngine.onDigitalInput("DPAD_RIGHT", true, true);
-                                else if (hatX == 1 && val <= 0) GamepadEngine.onDigitalInput("DPAD_RIGHT", false, true);
-                                hatX = val < 0 ? -1 : (val > 0 ? 1 : 0);
-                            } else if ("ABS_HAT0Y".equals(code)) {
-                                if (hatY != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_UP", true, true);
-                                else if (hatY == -1 && val >= 0) GamepadEngine.onDigitalInput("DPAD_UP", false, true);
-                                if (hatY != 1 && val > 0) GamepadEngine.onDigitalInput("DPAD_DOWN", true, true);
-                                else if (hatY == 1 && val <= 0) GamepadEngine.onDigitalInput("DPAD_DOWN", false, true);
-                                hatY = val < 0 ? -1 : (val > 0 ? 1 : 0);
-                            }
-                        } else if ("EV_SYN".equals(type)) {
-                            if (dirtyLeft) {
-                                GamepadEngine.onStickInput("STICK_LEFT", lx, ly);
-                                dirtyLeft = false;
-                            }
-                            if (dirtyRight) {
-                                GamepadEngine.onStickInput("STICK_RIGHT", rx, ry);
-                                dirtyRight = false;
-                            }
-                        }
+                // 1. Try native evgrab binary with EVIOCGRAB via Shizuku Root (UID 0) or su
+                if (app != null && wantGrab) {
+                    File staged = stageEvgrabBinary(app);
+                    if (staged != null && runNativeEvgrab(staged.getAbsolutePath(), true)) {
+                        return;
                     }
                 }
+                // 2. Fallback: Shizuku getevent stream (no exclusive grab if non-root)
+                if (hasPermission()) {
+                    runShizukuGetevent();
+                } else if (lastError.isEmpty()) {
+                    lastError = "ຕ້ອງການ Root (KernelSU) ຫຼື Shizuku";
+                }
             } catch (Throwable t) {
-                lastError = t.getMessage() == null ? "getevent error" : t.getMessage();
+                lastError = t.getMessage() == null ? "stream error" : t.getMessage();
             } finally {
                 stopAnalogStream();
             }
-        }, "toe3k-shizuku-ev");
+        }, "toe3k-evgrab");
         readerThread.start();
+    }
+
+    private static File stageEvgrabBinary(Context c) {
+        try {
+            File extDir = c.getExternalFilesDir(null);
+            File dst = new File(extDir != null ? extDir : c.getCacheDir(), "evgrab.bin");
+            try (InputStream in = c.getAssets().open("evgrab");
+                 FileOutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            }
+            return dst;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean runNativeEvgrab(String stagedPath, boolean grab) {
+        String tmpBin = "/data/local/tmp/toe3k_evgrab";
+        String shellCmd = "cp \"" + stagedPath + "\" " + tmpBin
+                + " && chmod 755 " + tmpBin
+                + " && exec " + tmpBin + (grab ? " --grab" : " --nograb");
+
+        InputStream stdout = null;
+        try {
+            if (hasPermission() && serverUid == 0) {
+                IBinder proc = spawnProcess(new String[]{"sh", "-c", shellCmd});
+                activeProcBinder = proc;
+                ParcelFileDescriptor outPfd = getProcFd(proc, 1); // getInputStream
+                ParcelFileDescriptor inPfd = getProcFd(proc, 0);  // getOutputStream
+                if (inPfd != null) activeKeepAliveOut = new ParcelFileDescriptor.AutoCloseOutputStream(inPfd);
+                if (outPfd != null) stdout = new ParcelFileDescriptor.AutoCloseInputStream(outPfd);
+            } else {
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", shellCmd});
+                activeSuProcess = p;
+                activeKeepAliveOut = p.getOutputStream();
+                stdout = p.getInputStream();
+            }
+        } catch (Throwable t) {
+            lastError = "ບໍ່ມີສິດ Root (su): " + t.getMessage();
+            return false;
+        }
+
+        if (stdout == null) return false;
+
+        Map<Integer, AxisRange> ranges = new HashMap<Integer, AxisRange>();
+        float lx = 0f, ly = 0f, rx = 0f, ry = 0f;
+        int hatX = 0, hatY = 0;
+        boolean l2Down = false, r2Down = false;
+        boolean dirtyLeft = false, dirtyRight = false;
+        boolean gotHeader = false;
+
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(stdout))) {
+            String line;
+            while (readingEvents && (line = br.readLine()) != null) {
+                if (line.startsWith("DEV ")) {
+                    gotHeader = true;
+                    String rest = line.substring(4);
+                    int sp = rest.indexOf(' ');
+                    if (sp > 0) {
+                        activeDevicePath = rest.substring(0, sp);
+                        activeDeviceName = rest.substring(sp + 1);
+                    }
+                } else if (line.startsWith("R ")) {
+                    String[] p = line.split(" ");
+                    if (p.length == 4) {
+                        int c = Integer.parseInt(p[1]);
+                        int mn = Integer.parseInt(p[2]);
+                        int mx = Integer.parseInt(p[3]);
+                        ranges.put(c, new AxisRange(mn, mx));
+                    }
+                } else if (line.startsWith("GRABBED ")) {
+                    gotHeader = true;
+                    exclusiveGrabbed = line.startsWith("GRABBED 1");
+                } else if ("NO_DEVICE".equals(line)) {
+                    lastError = "ບໍ່ພົບອຸປະກອນ Gamepad";
+                    return false;
+                } else if (line.startsWith("K ")) {
+                    String[] p = line.split(" ");
+                    if (p.length >= 3) {
+                        int code = Integer.parseInt(p[1]);
+                        int val = Integer.parseInt(p[2]);
+                        String id = mapKernelKeyCode(code);
+                        if (id != null && val != 2) { // ignore repeat=2
+                            GamepadEngine.onDigitalInput(id, val != 0, true);
+                        }
+                    }
+                } else if (line.startsWith("A ")) {
+                    String[] p = line.split(" ");
+                    if (p.length >= 3) {
+                        int code = Integer.parseInt(p[1]);
+                        int val = Integer.parseInt(p[2]);
+                        AxisRange r = ranges.get(code);
+                        if (code == 0) { // ABS_X
+                            lx = r != null ? r.normalize(val) : (val / 32767f);
+                            dirtyLeft = true;
+                        } else if (code == 1) { // ABS_Y
+                            ly = r != null ? r.normalize(val) : (val / 32767f);
+                            dirtyLeft = true;
+                        } else if (code == 2 || code == 3) { // ABS_Z / ABS_RX
+                            rx = r != null ? r.normalize(val) : (val / 32767f);
+                            dirtyRight = true;
+                        } else if (code == 4 || code == 5) { // ABS_RY / ABS_RZ
+                            ry = r != null ? r.normalize(val) : (val / 32767f);
+                            dirtyRight = true;
+                        } else if (code == 10) { // ABS_BRAKE -> L2
+                            float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
+                            boolean nowDown = t > 0.35f;
+                            if (nowDown != l2Down) {
+                                l2Down = nowDown;
+                                GamepadEngine.onDigitalInput("BTN_L2", nowDown, true);
+                            }
+                        } else if (code == 9) { // ABS_GAS -> R2
+                            float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
+                            boolean nowDown = t > 0.35f;
+                            if (nowDown != r2Down) {
+                                r2Down = nowDown;
+                                GamepadEngine.onDigitalInput("BTN_R2", nowDown, true);
+                            }
+                        } else if (code == 16) { // ABS_HAT0X
+                            if (hatX != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_LEFT", true, true);
+                            else if (hatX == -1 && val >= 0) GamepadEngine.onDigitalInput("DPAD_LEFT", false, true);
+                            if (hatX != 1 && val > 0) GamepadEngine.onDigitalInput("DPAD_RIGHT", true, true);
+                            else if (hatX == 1 && val <= 0) GamepadEngine.onDigitalInput("DPAD_RIGHT", false, true);
+                            hatX = val < 0 ? -1 : (val > 0 ? 1 : 0);
+                        } else if (code == 17) { // ABS_HAT0Y
+                            if (hatY != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_UP", true, true);
+                            else if (hatY == -1 && val >= 0) GamepadEngine.onDigitalInput("DPAD_UP", false, true);
+                            if (hatY != 1 && val > 0) GamepadEngine.onDigitalInput("DPAD_DOWN", true, true);
+                            else if (hatY == 1 && val <= 0) GamepadEngine.onDigitalInput("DPAD_DOWN", false, true);
+                            hatY = val < 0 ? -1 : (val > 0 ? 1 : 0);
+                        }
+                    }
+                } else if ("S".equals(line)) {
+                    if (dirtyLeft) {
+                        GamepadEngine.onStickInput("STICK_LEFT", lx, ly);
+                        dirtyLeft = false;
+                    }
+                    if (dirtyRight) {
+                        GamepadEngine.onStickInput("STICK_RIGHT", rx, ry);
+                        dirtyRight = false;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (!gotHeader) lastError = "ຕ້ອງການ Root (KernelSU)";
+        } finally {
+            exclusiveGrabbed = false;
+        }
+        return gotHeader;
+    }
+
+    private static void runShizukuGetevent() throws Exception {
+        DeviceDescriptor dev = findGamepadDevice();
+        if (dev == null) {
+            lastError = "ບໍ່ພົບອຸປະກອນ Gamepad ໃນ /dev/input";
+            return;
+        }
+        activeDevicePath = dev.path;
+        activeDeviceName = dev.name;
+
+        IBinder proc = spawnProcess(new String[]{"getevent", "-l", dev.path});
+        activeProcBinder = proc;
+        ParcelFileDescriptor pfd = getProcFd(proc, 1);
+        if (pfd == null) {
+            lastError = "ເປີດ getevent stream ບໍ່ສຳເລັດ";
+            destroyProc(proc);
+            return;
+        }
+
+        float lx = 0f, ly = 0f, rx = 0f, ry = 0f;
+        int hatX = 0, hatY = 0;
+        boolean l2Down = false, r2Down = false;
+        boolean dirtyLeft = false, dirtyRight = false;
+
+        Pattern linePat = Pattern.compile("^(EV_\\S+)\\s+(\\S+)\\s+(\\S+)$");
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(pfd)))) {
+            String line;
+            while (readingEvents && (line = br.readLine()) != null) {
+                Matcher m = linePat.matcher(line.trim());
+                if (!m.matches()) continue;
+                String type = m.group(1);
+                String code = m.group(2);
+                String valStr = m.group(3);
+
+                if ("EV_KEY".equals(type)) {
+                    boolean down = "DOWN".equalsIgnoreCase(valStr);
+                    String mappedId = mapEvKey(code);
+                    if (mappedId != null) GamepadEngine.onDigitalInput(mappedId, down, true);
+                } else if ("EV_ABS".equals(type)) {
+                    int val;
+                    try { val = (int) Long.parseLong(valStr, 16); } catch (Throwable ignored) { continue; }
+                    AxisRange r = dev.axes.get(code);
+                    if ("ABS_X".equals(code)) { lx = r != null ? r.normalize(val) : (val / 32767f); dirtyLeft = true; }
+                    else if ("ABS_Y".equals(code)) { ly = r != null ? r.normalize(val) : (val / 32767f); dirtyLeft = true; }
+                    else if ("ABS_Z".equals(code) || "ABS_RX".equals(code)) { rx = r != null ? r.normalize(val) : (val / 32767f); dirtyRight = true; }
+                    else if ("ABS_RZ".equals(code) || "ABS_RY".equals(code)) { ry = r != null ? r.normalize(val) : (val / 32767f); dirtyRight = true; }
+                    else if ("ABS_BRAKE".equals(code)) {
+                        float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
+                        boolean nowDown = t > 0.35f;
+                        if (nowDown != l2Down) { l2Down = nowDown; GamepadEngine.onDigitalInput("BTN_L2", nowDown, true); }
+                    } else if ("ABS_GAS".equals(code)) {
+                        float t = r != null ? r.normalizeTrigger(val) : (val / 255f);
+                        boolean nowDown = t > 0.35f;
+                        if (nowDown != r2Down) { r2Down = nowDown; GamepadEngine.onDigitalInput("BTN_R2", nowDown, true); }
+                    } else if ("ABS_HAT0X".equals(code)) {
+                        if (hatX != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_LEFT", true, true);
+                        else if (hatX == -1 && val >= 0) GamepadEngine.onDigitalInput("DPAD_LEFT", false, true);
+                        if (hatX != 1 && val > 0) GamepadEngine.onDigitalInput("DPAD_RIGHT", true, true);
+                        else if (hatX == 1 && val <= 0) GamepadEngine.onDigitalInput("DPAD_RIGHT", false, true);
+                        hatX = val < 0 ? -1 : (val > 0 ? 1 : 0);
+                    } else if ("ABS_HAT0Y".equals(code)) {
+                        if (hatY != -1 && val < 0) GamepadEngine.onDigitalInput("DPAD_UP", true, true);
+                        else if (hatY == -1 && val >= 0) GamepadEngine.onDigitalInput("DPAD_UP", false, true);
+                        if (hatY != 1 && val > 0) GamepadEngine.onDigitalInput("DPAD_DOWN", true, true);
+                        else if (hatY == 1 && val <= 0) GamepadEngine.onDigitalInput("DPAD_DOWN", false, true);
+                        hatY = val < 0 ? -1 : (val > 0 ? 1 : 0);
+                    }
+                } else if ("EV_SYN".equals(type)) {
+                    if (dirtyLeft) { GamepadEngine.onStickInput("STICK_LEFT", lx, ly); dirtyLeft = false; }
+                    if (dirtyRight) { GamepadEngine.onStickInput("STICK_RIGHT", rx, ry); dirtyRight = false; }
+                }
+            }
+        }
     }
 
     public static synchronized void stopAnalogStream() {
         readingEvents = false;
+        exclusiveGrabbed = false;
+        OutputStream os = activeKeepAliveOut;
+        activeKeepAliveOut = null;
+        if (os != null) {
+            try { os.close(); } catch (Throwable ignored) {}
+        }
+        Process su = activeSuProcess;
+        activeSuProcess = null;
+        if (su != null) {
+            try { su.destroy(); } catch (Throwable ignored) {}
+        }
         IBinder p = activeProcBinder;
         activeProcBinder = null;
         if (p != null) destroyProc(p);
@@ -394,7 +552,7 @@ public final class ShizukuBridge {
 
     private static DeviceDescriptor findGamepadDevice() throws Exception {
         IBinder proc = spawnProcess(new String[]{"getevent", "-lp"});
-        ParcelFileDescriptor pfd = getProcInput(proc);
+        ParcelFileDescriptor pfd = getProcFd(proc, 1);
         if (pfd == null) {
             destroyProc(proc);
             return null;
@@ -434,7 +592,6 @@ public final class ShizukuBridge {
         } finally {
             destroyProc(proc);
         }
-
         for (DeviceDescriptor d : list) {
             if (!d.isTouchscreen && d.hasGamepadKeys && !d.path.isEmpty()) return d;
         }
@@ -442,6 +599,28 @@ public final class ShizukuBridge {
             if (!d.isTouchscreen && d.hasAbsXy && !d.path.isEmpty()) return d;
         }
         return null;
+    }
+
+    private static String mapKernelKeyCode(int code) {
+        switch (code) {
+            case 304: return "BTN_A";      // BTN_SOUTH
+            case 305: return "BTN_B";      // BTN_EAST
+            case 307: return "BTN_X";      // BTN_NORTH
+            case 308: return "BTN_Y";      // BTN_WEST
+            case 310: return "BTN_L1";     // BTN_TL
+            case 311: return "BTN_R1";     // BTN_TR
+            case 312: return "BTN_L2";     // BTN_TL2
+            case 313: return "BTN_R2";     // BTN_TR2
+            case 314: return "BTN_SELECT"; // BTN_SELECT
+            case 315: return "BTN_START";  // BTN_START
+            case 317: return "BTN_L3";     // BTN_THUMBL
+            case 318: return "BTN_R3";     // BTN_THUMBR
+            case 544: case 103: return "DPAD_UP";
+            case 545: case 108: return "DPAD_DOWN";
+            case 546: case 105: return "DPAD_LEFT";
+            case 547: case 106: return "DPAD_RIGHT";
+            default: return null;
+        }
     }
 
     private static String mapEvKey(String evName) {

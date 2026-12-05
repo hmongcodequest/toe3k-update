@@ -20,6 +20,7 @@ public final class GamepadConfig {
     private static final String PREFS = "toe3k_gamepad_prefs";
     private static final String KEY_ENABLED = "mapper_enabled";
     private static final String KEY_SHIZUKU_ANALOG = "shizuku_analog_enabled";
+    private static final String KEY_HIDE_FROM_GAME = "hide_from_game";
     private static final String KEY_MAPPINGS = "mappings_json";
     private static final String KEY_DEADZONE = "stick_deadzone_pct";
 
@@ -54,6 +55,7 @@ public final class GamepadConfig {
     private static volatile boolean loaded = false;
     private static volatile boolean mapperEnabled = false;
     private static volatile boolean shizukuAnalogEnabled = true;
+    private static volatile boolean hideFromGame = true;
     private static volatile float deadzone = 0.14f;
 
     private GamepadConfig() {}
@@ -63,6 +65,7 @@ public final class GamepadConfig {
         SharedPreferences sp = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         mapperEnabled = sp.getBoolean(KEY_ENABLED, false);
         shizukuAnalogEnabled = sp.getBoolean(KEY_SHIZUKU_ANALOG, true);
+        hideFromGame = sp.getBoolean(KEY_HIDE_FROM_GAME, true);
         deadzone = Math.max(0.05f, Math.min(0.40f, sp.getInt(KEY_DEADZONE, 14) / 100f));
         String raw = sp.getString(KEY_MAPPINGS, "");
         if (raw != null && !raw.isEmpty()) {
@@ -160,6 +163,18 @@ public final class GamepadConfig {
         shizukuAnalogEnabled = enabled;
         c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_SHIZUKU_ANALOG, enabled).apply();
+    }
+
+    public static boolean isHideFromGame(Context c) {
+        load(c);
+        return hideFromGame;
+    }
+
+    public static void setHideFromGame(Context c, boolean enabled) {
+        load(c);
+        hideFromGame = enabled;
+        c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_HIDE_FROM_GAME, enabled).apply();
     }
 
     public static float getDeadzone(Context c) {
